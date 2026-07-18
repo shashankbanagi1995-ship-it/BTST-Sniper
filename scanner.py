@@ -1,6 +1,9 @@
 """BTST Sniper - NSE F&O scanner module."""
 
+from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional, Tuple
+
+from growwapi import GrowwAPI
 
 # Configuration
 CONFIG = {
@@ -36,19 +39,112 @@ def fetch_ohlcv(
     client: Any, symbol: str, lookback_days: int = LOOKBACK_DAYS
 ) -> Optional[List[Dict[str, Any]]]:
     """
-    Fetch OHLCV data for a symbol over the lookback period.
+    Fetch OHLCV data for a symbol from Groww API.
     
-    Returns list of dicts with keys: date, open, high, low, close, volume.
-    Data should be sorted by date (oldest first).
+    Defensive implementation that:
+    - Validates input parameters
+    - Handles malformed API responses gracefully
+    - Returns None on any error instead of raising exceptions
+    - Keeps all Groww-specific logic isolated here
+    
+    Args:
+        client: GrowwAPI client instance
+        symbol: Stock symbol (underlying_symbol from FNO, e.g., 'RELIANCE')
+        lookback_days: Number of historical days to fetch
+    
+    Returns:
+        List of dicts with keys: date, open, high, low, close, volume
+        or None if API call fails or response is malformed
     """
     try:
+        # Validate input symbol
+        if not isinstance(symbol, str) or not symbol.strip():
+            debug_print(f"Invalid symbol: {repr(symbol)}")
+            return None
+        
+        symbol = symbol.strip()
         debug_print(f"Fetching OHLCV for {symbol}")
-        # TODO: Call Groww API to fetch historical data
-        # instruments = client.get_all_instruments()
-        # Get time series data for symbol
-        return []
+        
+        # Calculate date range (oldest first, newest last)
+        end_date = datetime.now()
+        start_date = end_date - timedelta(days=lookback_days)
+        start_time = start_date.strftime('%Y-%m-%d %H:%M:%S')
+        end_time = end_date.strftime('%Y-%m-%d %H:%M:%S')
+        
+        # Construct Groww symbol format from underlying symbol
+        # e.g., 'RELIANCE' -> 'NSE-RELIANCE'
+        groww_symbol = f'NSE-{symbol}'
+        debug_print(f"Groww symbol: {groww_symbol}")
+        
+        # Call Groww API to fetch historical candles
+        # Note: Use SEGMENT_CASH (not FNO) to get underlying stock prices
+        response = client.get_historical_candles(
+            exchange=GrowwAPI.EXCHANGE_NSE,
+            segment=GrowwAPI.SEGMENT_CASH,
+            groww_symbol=groww_symbol,
+            start_time=start_time,
+            end_time=end_time,
+            candle_interval=GrowwAPI.CANDLE_INTERVAL_DAY
+        )
+        
+        # Validate response structure
+        if not isinstance(response, dict):
+            debug_print(f"Invalid response type for {symbol}: {type(response).__name__}")
+            return None
+        
+        # Extract candles from response
+        candles = response.get('candles')
+        if not isinstance(candles, list):
+            debug_print(f"No valid candles list in response for {symbol}")
+            return None
+        
+        if len(candles) == 0:
+            debug_print(f"Empty candles list for {symbol}")
+            return None
+        
+        # Parse each candle, skipping any malformed entries
+        ohlcv_data = []
+        for i, candle in enumerate(candles):
+            try:
+                # Validate that candle is a dict with required fields
+                if not isinstance(candle, dict):
+                    debug_print(f"Candle {i} for {symbol} is not a dict: {type(candle).__name__}")
+                    continue
+                
+                required_fields = ['open', 'high', 'low', 'close', 'volume']
+                if not all(field in candle for field in required_fields):
+                    missing = [f for f in required_fields if f not in candle]
+                    debug_print(f"Missing fields in candle {i} for {symbol}: {missing}")
+                    continue
+                
+                # Parse OHLCV values as proper types
+                ohlcv_data.append({
+                    'date': str(candle.get('date', '')),
+                    'open': float(candle['open']),
+                    'high': float(candle['high']),
+                    'low': float(candle['low']),
+                    'close': float(candle['close']),
+                    'volume': int(candle['volume']),
+                })
+            except (ValueError, TypeError, KeyError) as e:
+                # Skip malformed candle and continue with next
+                debug_print(f"Failed to parse candle {i} for {symbol}: {type(e).__name__}: {e}")
+                continue
+        
+        # Ensure we got at least some valid candles
+        if len(ohlcv_data) == 0:
+            debug_print(f"No valid candles parsed for {symbol}")
+            return None
+        
+        debug_print(f"Successfully fetched {len(ohlcv_data)} candles for {symbol}")
+        return ohlcv_data
+    
     except Exception as e:
-        debug_print(f"Error fetching {symbol}: {str(e)}")
+        # Catch any unexpected exceptions and return None
+        # This ensures one failed symbol never stops the entire scan
+        error_type = type(e).__name__
+        error_msg = str(e)
+        debug_print(f"Error fetching {symbol}: {error_type}: {error_msg}")
         return None
 
 

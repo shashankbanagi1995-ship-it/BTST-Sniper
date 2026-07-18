@@ -15,6 +15,7 @@ from scanner import (
     build_result,
     scan_symbols,
     format_output,
+    fetch_ohlcv,
 )
 
 
@@ -708,6 +709,238 @@ class TestConfigUtils(unittest.TestCase):
         """Test that VOLUME_LOOKBACK_DAYS is in CONFIG."""
         self.assertIn("VOLUME_LOOKBACK_DAYS", CONFIG)
         self.assertEqual(CONFIG["VOLUME_LOOKBACK_DAYS"], 20)
+
+
+class TestFetchOHLCV(unittest.TestCase):
+    """Test fetch_ohlcv() with various response scenarios (all mocked)."""
+
+    def setUp(self):
+        """Import fetch_ohlcv for testing."""
+        from scanner import fetch_ohlcv
+        self.fetch_ohlcv = fetch_ohlcv
+
+    def _mock_client_success(self, symbol, num_candles=55):
+        """Create a mock client that returns valid historical data."""
+        mock_client = MagicMock()
+        mock_client.get_historical_candles.return_value = {
+            'candles': [
+                {
+                    'date': f'2024-01-{(i % 30) + 1:02d}',
+                    'open': 100.0 + i * 0.5,
+                    'high': 102.0 + i * 0.5,
+                    'low': 98.0 + i * 0.5,
+                    'close': 101.0 + i * 0.5,
+                    'volume': 1_000_000 + (i * 10_000),
+                }
+                for i in range(num_candles)
+            ]
+        }
+        return mock_client
+
+    def test_fetch_ohlcv_successful_response(self):
+        """Test fetch_ohlcv with valid API response."""
+        mock_client = self._mock_client_success('RELIANCE', num_candles=100)
+        result = self.fetch_ohlcv(mock_client, 'RELIANCE', lookback_days=100)
+        
+        self.assertIsNotNone(result)
+        self.assertIsInstance(result, list)
+        self.assertEqual(len(result), 100)
+        
+        # Verify structure of returned data
+        candle = result[0]
+        self.assertIn('date', candle)
+        self.assertIn('open', candle)
+        self.assertIn('high', candle)
+        self.assertIn('low', candle)
+        self.assertIn('close', candle)
+        self.assertIn('volume', candle)
+        
+        # Verify types
+        self.assertIsInstance(candle['date'], str)
+        self.assertIsInstance(candle['open'], float)
+        self.assertIsInstance(candle['close'], float)
+        self.assertIsInstance(candle['volume'], int)
+
+    def test_fetch_ohlcv_empty_candles_list(self):
+        """Test fetch_ohlcv returns None when API returns empty candles."""
+        mock_client = MagicMock()
+        mock_client.get_historical_candles.return_value = {'candles': []}
+        
+        result = self.fetch_ohlcv(mock_client, 'RELIANCE', lookback_days=100)
+        
+        self.assertIsNone(result)
+
+    def test_fetch_ohlcv_missing_candles_key(self):
+        """Test fetch_ohlcv returns None when response lacks candles key."""
+        mock_client = MagicMock()
+        mock_client.get_historical_candles.return_value = {'data': []}
+        
+        result = self.fetch_ohlcv(mock_client, 'RELIANCE', lookback_days=100)
+        
+        self.assertIsNone(result)
+
+    def test_fetch_ohlcv_candles_not_list(self):
+        """Test fetch_ohlcv returns None when candles is not a list."""
+        mock_client = MagicMock()
+        mock_client.get_historical_candles.return_value = {'candles': 'not_a_list'}
+        
+        result = self.fetch_ohlcv(mock_client, 'RELIANCE', lookback_days=100)
+        
+        self.assertIsNone(result)
+
+    def test_fetch_ohlcv_malformed_candle_missing_fields(self):
+        """Test fetch_ohlcv skips malformed candles with missing fields."""
+        mock_client = MagicMock()
+        mock_client.get_historical_candles.return_value = {
+            'candles': [
+                {
+                    'date': '2024-01-01',
+                    'open': 100.0,
+                    # Missing high, low, close, volume
+                },
+                {
+                    'date': '2024-01-02',
+                    'open': 101.0,
+                    'high': 102.0,
+                    'low': 99.0,
+                    'close': 101.0,
+                    'volume': 1_000_000,  # Valid
+                }
+            ]
+        }
+        
+        result = self.fetch_ohlcv(mock_client, 'RELIANCE', lookback_days=100)
+        
+        # Should return only the valid candle
+        self.assertIsNotNone(result)
+        self.assertEqual(len(result), 1)
+        self.assertEqual(result[0]['close'], 101.0)
+
+    def test_fetch_ohlcv_malformed_candle_invalid_values(self):
+        """Test fetch_ohlcv skips candles with non-numeric values."""
+        mock_client = MagicMock()
+        mock_client.get_historical_candles.return_value = {
+            'candles': [
+                {
+                    'date': '2024-01-01',
+                    'open': 'not_a_number',
+                    'high': 102.0,
+                    'low': 99.0,
+                    'close': 101.0,
+                    'volume': 1_000_000,
+                },
+                {
+                    'date': '2024-01-02',
+                    'open': 101.0,
+                    'high': 102.0,
+                    'low': 99.0,
+                    'close': 101.0,
+                    'volume': 1_000_000,  # Valid
+                }
+            ]
+        }
+        
+        result = self.fetch_ohlcv(mock_client, 'RELIANCE', lookback_days=100)
+        
+        # Should skip invalid and return only valid candle
+        self.assertIsNotNone(result)
+        self.assertEqual(len(result), 1)
+
+    def test_fetch_ohlcv_api_exception_returns_none(self):
+        """Test fetch_ohlcv returns None on API exception."""
+        mock_client = MagicMock()
+        mock_client.get_historical_candles.side_effect = Exception("API Error")
+        
+        result = self.fetch_ohlcv(mock_client, 'RELIANCE', lookback_days=100)
+        
+        self.assertIsNone(result)
+
+    def test_fetch_ohlcv_invalid_symbol_exception(self):
+        """Test fetch_ohlcv returns None when API rejects symbol."""
+        from growwapi import GrowwAPI
+        
+        mock_client = MagicMock()
+        mock_client.get_historical_candles.side_effect = Exception("Symbol not found")
+        
+        result = self.fetch_ohlcv(mock_client, 'INVALID_SYMBOL', lookback_days=100)
+        
+        self.assertIsNone(result)
+
+    def test_fetch_ohlcv_network_timeout(self):
+        """Test fetch_ohlcv returns None on network timeout."""
+        mock_client = MagicMock()
+        mock_client.get_historical_candles.side_effect = TimeoutError("Request timeout")
+        
+        result = self.fetch_ohlcv(mock_client, 'RELIANCE', lookback_days=100)
+        
+        self.assertIsNone(result)
+
+    def test_fetch_ohlcv_response_not_dict(self):
+        """Test fetch_ohlcv returns None when response is not a dict."""
+        mock_client = MagicMock()
+        mock_client.get_historical_candles.return_value = "not_a_dict"
+        
+        result = self.fetch_ohlcv(mock_client, 'RELIANCE', lookback_days=100)
+        
+        self.assertIsNone(result)
+
+    def test_fetch_ohlcv_response_none(self):
+        """Test fetch_ohlcv returns None when API returns None."""
+        mock_client = MagicMock()
+        mock_client.get_historical_candles.return_value = None
+        
+        result = self.fetch_ohlcv(mock_client, 'RELIANCE', lookback_days=100)
+        
+        self.assertIsNone(result)
+
+    def test_fetch_ohlcv_invalid_symbol_input(self):
+        """Test fetch_ohlcv returns None for invalid symbol input."""
+        mock_client = MagicMock()
+        
+        # Test None
+        result = self.fetch_ohlcv(mock_client, None, lookback_days=100)
+        self.assertIsNone(result)
+        
+        # Test empty string
+        result = self.fetch_ohlcv(mock_client, '', lookback_days=100)
+        self.assertIsNone(result)
+        
+        # Test whitespace
+        result = self.fetch_ohlcv(mock_client, '   ', lookback_days=100)
+        self.assertIsNone(result)
+
+    def test_fetch_ohlcv_groww_symbol_construction(self):
+        """Test that underlying_symbol is correctly transformed to groww_symbol."""
+        mock_client = self._mock_client_success('RELIANCE', num_candles=100)
+        
+        result = self.fetch_ohlcv(mock_client, 'RELIANCE', lookback_days=100)
+        
+        # Verify the API was called with the correct groww_symbol
+        mock_client.get_historical_candles.assert_called_once()
+        call_args = mock_client.get_historical_candles.call_args
+        
+        # The groww_symbol should be 'NSE-RELIANCE'
+        self.assertEqual(call_args.kwargs['groww_symbol'], 'NSE-RELIANCE')
+        self.assertEqual(call_args.kwargs['segment'], 'CASH')
+        self.assertEqual(call_args.kwargs['exchange'], 'NSE')
+
+    def test_fetch_ohlcv_does_not_raise_on_partial_malformed_data(self):
+        """Test fetch_ohlcv processes partial valid data without raising."""
+        mock_client = MagicMock()
+        mock_client.get_historical_candles.return_value = {
+            'candles': [
+                {'open': 100},  # Malformed
+                {'date': '2024-01-01', 'open': 101.0, 'high': 102.0, 'low': 99.0, 'close': 101.0, 'volume': 1_000_000},
+                {'high': 'bad'},  # Malformed
+                {'date': '2024-01-02', 'open': 102.0, 'high': 103.0, 'low': 100.0, 'close': 102.0, 'volume': 1_000_100},
+            ]
+        }
+        
+        # Should not raise, should return valid candles
+        result = self.fetch_ohlcv(mock_client, 'RELIANCE', lookback_days=100)
+        
+        self.assertIsNotNone(result)
+        self.assertEqual(len(result), 2)  # Only the 2 valid candles
 
 
 if __name__ == "__main__":
