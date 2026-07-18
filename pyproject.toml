@@ -1,0 +1,11 @@
+[project]
+name = "btst-sniper"
+version = "0.1.0"
+description = "Rule-based BTST scanner for NSE F&O"
+requires-python = ">=3.9"
+dependencies = [
+    "growwapi>=1.5.0",
+]
+
+[tool.uv]
+package = false
