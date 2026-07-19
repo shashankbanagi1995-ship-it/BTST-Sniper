@@ -23,6 +23,7 @@ from backtest import (
     format_backtest_report,
     run_backtest,
     write_backtest_report_csv,
+    write_backtest_report_excel,
     NEWS_GATE_CAVEAT,
 )
 
@@ -227,6 +228,27 @@ class TestBacktestReportArithmetic:
 
         assert rows[0][0] == "trade_date"
         assert len(rows) == 3  # header + 2 trades
+
+    def test_write_report_excel_round_trip(self, tmp_path):
+        from openpyxl import load_workbook
+
+        report = self._report_with_trades([100.0, -50.0])
+        path = tmp_path / "report.xlsx"
+        write_backtest_report_excel(report, str(path))
+
+        workbook = load_workbook(str(path))
+        assert workbook.sheetnames == ["Summary", "Trades"]
+
+        summary = workbook["Summary"]
+        summary_text = "\n".join(str(cell.value) for row in summary.iter_rows() for cell in row if cell.value is not None)
+        assert NEWS_GATE_CAVEAT in summary_text
+        assert "Total P&L" in summary_text
+
+        trades = workbook["Trades"]
+        rows = list(trades.iter_rows(values_only=True))
+        assert rows[0][0] == "trade_date"
+        assert len(rows) == 3  # header + 2 trades
+        assert rows[1][1] == "RELIANCE"
 
 
 if __name__ == "__main__":

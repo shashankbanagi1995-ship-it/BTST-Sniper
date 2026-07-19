@@ -331,3 +331,53 @@ def write_backtest_report_csv(report: BacktestReport, path: str) -> None:
                 t.quantity, t.allocated_capital, t.entry_ask, t.exit_price,
                 t.exit_price_approximated, t.pnl, t.exit_window_start, t.exit_deadline,
             ])
+
+
+_TRADE_COLUMNS = [
+    "trade_date", "symbol", "trade_type", "option_symbol", "strike",
+    "quantity", "allocated_capital", "entry_ask", "exit_price",
+    "exit_price_approximated", "pnl", "exit_window_start", "exit_deadline",
+]
+
+
+def write_backtest_report_excel(report: BacktestReport, path: str) -> None:
+    """Write a two-sheet .xlsx: a Summary sheet (period, win rate, P&L,
+    the same news/spread-gate caveat as the console report) and a Trades
+    sheet with one row per trade, for opening directly in Excel."""
+    from openpyxl import Workbook
+
+    workbook = Workbook()
+
+    summary = workbook.active
+    summary.title = "Summary"
+    summary.append(["BTST Sniper Backtest Report"])
+    summary.append([])
+    summary.append([NEWS_GATE_CAVEAT])
+    summary.append([])
+    summary.append(["Period", f"{report.start_date} to {report.end_date}"])
+    summary.append(["Trading days", report.days_simulated])
+    summary.append(["Trades taken", len(report.trades)])
+    win_rate = report.win_rate
+    summary.append(["Win rate (%)", round(win_rate, 1) if win_rate is not None else "n/a"])
+    summary.append(["Total P&L", round(report.total_pnl, 2)])
+    summary.append(["Wins", report.wins])
+    summary.append(["Losses", report.losses])
+    approximated = sum(1 for t in report.trades if t.exit_price_approximated)
+    summary.append(["Trades with approximated exit price", approximated])
+    unresolved = sum(1 for t in report.trades if t.pnl is None)
+    summary.append(["Trades with no exit price (unresolved)", unresolved])
+    for col_idx in (1,):
+        summary.column_dimensions[chr(64 + col_idx)].width = 45
+
+    trades_sheet = workbook.create_sheet("Trades")
+    trades_sheet.append(_TRADE_COLUMNS)
+    for t in report.trades:
+        trades_sheet.append([
+            t.trade_date, t.symbol, t.trade_type, t.option_symbol, t.strike,
+            t.quantity, t.allocated_capital, t.entry_ask, t.exit_price,
+            t.exit_price_approximated, t.pnl, t.exit_window_start, t.exit_deadline,
+        ])
+    for idx, column_name in enumerate(_TRADE_COLUMNS, start=1):
+        trades_sheet.column_dimensions[chr(64 + idx) if idx <= 26 else "A"].width = max(12, len(column_name) + 2)
+
+    workbook.save(path)
