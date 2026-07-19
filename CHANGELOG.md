@@ -4,68 +4,86 @@ All notable changes to this project are recorded here. Format loosely follows [K
 
 ---
 
-## [Unreleased] — 2026-07-19
+## [Unreleased] — 2026-07-19 (repository hygiene + universe filter)
 
 ### Fixed
-- **Live API data-collection bug (critical):** `sentiment.py`, `intraday_screening.py`, and `spot_validation.py` all called `client.get_historical_candles(..., candle_interval='5min')`. Groww's live API rejects this value outright (`GrowwAPIException: Not able to recognize candle_interval, having value 5min`). Confirmed by direct live-API testing, then fixed by switching all three call sites to `GrowwAPI.CANDLE_INTERVAL_MIN_5`. Before the fix, running `main.py` crashed immediately on Step 1 (sentiment detection) on every invocation, regardless of market hours.
-- **Wrong Nifty50 index symbol:** `sentiment.py` requested `groww_symbol='NSE-NIFTY50'`, which does not resolve to any real Groww instrument (confirmed by a live query returning zero candles over a valid multi-week window). Corrected to `'NSE-NIFTY'` after cross-referencing Groww's live instrument list (`trading_symbol='NIFTY'`, `instrument_type='IDX'`). Verified the fix returns real intraday data (76 five-minute candles, sane index price levels).
-- **Standardized** the remaining daily-candle call in `spot_validation.py` from the hand-typed string `'1day'` to `GrowwAPI.CANDLE_INTERVAL_DAY` for consistency — this one happened to already be correct, but the change removes the last hand-typed interval string from the active pipeline.
-- **SuperTrend test-fixture bug:** `test_option_confirmation.py::TestSuperTrend::test_supertrend_uptrend` used only 15 candles (5 past the ATR warm-up period) with bands wide enough that price could never cross them within the window — the assertion was effectively testing the recursion's arbitrary seed value, not real trend detection. Extended the fixture to 20 candles, at which point the result is provably seed-independent (verified numerically both ways). **No production code (`supertrend.py`) was changed** — its band-ratchet/flip logic was independently verified correct against the canonical SuperTrend formula.
+- **Universe quality**: `universe.py`'s F&O extraction now cross-references the NSE CASH segment for a real `'EQ'` listing, excluding index underlyings (NIFTY, BANKNIFTY, FINNIFTY, ...) and placeholder/test instruments (e.g. `011NSETEST`) that could never produce valid equity OHLCV. Verified live: filtered universe went from 233 to 210 symbols, with all known junk confirmed excluded and real stocks (e.g. RELIANCE) confirmed retained.
+- **Last 2 cosmetic test failures**, fixed: `test_option_confirmation.py::test_call_confirmation_bullish`/`test_put_confirmation_bearish` expected `"Bullish"`/`"Bearish"` substrings; updated to assert the actual, correct message text (`"CALL/PUT alignment confirmed"`). The suite is fully green for the first time (221/221).
+- **Silent live-API-call bug in the test suite**: `test_option_chain_correct.py` and `test_option_chain_final.py` (leftover exploration scripts, zero real test items) and `test_symbol_formats.py` (an unmocked, unconditional live network call) were all being collected by pytest's default glob. Renamed and moved to `scripts/` (`explore_option_chain_correct.py`, `explore_option_chain_final.py`, `explore_symbol_formats.py`) — none of them are collected or executed by `pytest` anymore.
+- **Regression from the universe filter change**: `test_groww_connection.py::test_extracts_unique_nse_fno_underlyings` used a fixture with no matching CASH `'EQ'` record; updated the fixture to match the new, correct filter behavior.
+
+### Security
+- **Found and fixed a real credential leak**: `setup_integration_tests.bat` had a live Groww access token and API secret hardcoded directly into its `set /p` prompt strings (apparently pasted in by mistake instead of example placeholder text). Verified via git history that this file was **never committed or pushed** — it sat untracked in the working directory all session. Sanitized to generic prompts before being added to git. **Recommend rotating this credential as a precaution** regardless, since its exposure outside this repository isn't fully known.
+
+### Changed (repository hygiene)
+- Moved 10 debug/exploration scripts into `scripts/` (`debug_fetch_ohlcv.py`, `discover_option_methods.py`, `explore_option_chain.py`, `find_available_options.py`, `inspect_option_response.py`, `inspect_instruments.py`, `simple_api_test.py`, plus the 3 renamed files above), fixing each script's `sys.path` setup for its new location; added `scripts/README.md`.
+- Moved 13 historical status docs into `docs/archive/` (`FINAL_VERIFICATION.md`, `PHASE3_IMPLEMENTATION_COMPLETE.md`, `SYMBOL_INVESTIGATION_RESULTS.md`, `GROWW_AUTH_INVESTIGATION.md`, `INTEGRATION_TESTING.md`, `PHASE3_PHASE4_HANDOFF_INTERFACE.md`, `PHASE3_PHASE4_INTEGRATION_COMPLETE.md`, `PHASE4_API_EXPLORATION_RESULTS.md`, `PHASE4_CORE_MODULES_COMPLETE.md`, `PHASE4_IMPLEMENTATION_CHECKLIST.md`, `PHASE4_INTEGRATION_TESTING_COMPLETE.md`, `PHASE4_STATUS_REPORT.md`, `QUICK_INTEGRATION_TEST_RESULTS.md`); added `docs/archive/README.md` explaining these are superseded and their completion claims aren't verified.
+- Added `.coverage` to `.gitignore`; removed the stray tracked-in-working-tree file.
+- Rewrote `README.md` to describe the actual current (Phase 3→4→5) workflow instead of the legacy Phase 2 one.
+- Synced `ARCHITECTURE.md`, `PROJECT_STATUS.md`, and `ROADMAP.md` to reflect Phase 4/5 being wired and live, and reconciled the phase numbering across all docs (Phase 5 = Trade Decision Engine, consistently).
 
 ### Added
-- Regression-guard test in `test_sentiment.py` asserting the exact `groww_symbol` and `candle_interval` passed to the Groww client (the previous mock-based tests validated behavior on *any* input, which is how the interval/symbol bug shipped unnoticed).
-- `test_intraday_screening.py` (new, 8 tests) — this module had zero prior test coverage.
-- `test_spot_validation.py` (new, 8 tests) — this module had zero prior test coverage.
-- Full AI-context documentation set: `AI_CONTEXT.md`, `PROJECT_STATUS.md`, `PRD.md`, `ARCHITECTURE.md`, `ROADMAP.md`, `CHANGELOG.md` (this file), `CONTRIBUTING_AI.md`.
+- `test_universe.py` (new, 11 tests) — `universe.py` had zero prior test coverage.
 
-### Verified (no code change)
-- Live Groww authentication (TOTP flow), F&O segment access, and NSE F&O universe download (233 underlyings) all confirmed working against the live API.
-- Live daily OHLCV fetch for RELIANCE confirmed correct: 67 candles over a 100-day window, correctly chronological, passing `validate_ohlcv_data`.
-- Confirmed `fetch_ohlcv` gracefully returns `None` (rather than erroring) for both placeholder universe entries (e.g., `011NSETEST`) and index underlyings that lack CASH-segment equity data (e.g., `NIFTY`).
-- Full test suite: 178 tests collected, 176 passing, 2 failing (both pre-existing, cosmetic message-string assertions in `test_option_confirmation.py`, unrelated to the fixes above).
+## [0.1.0] — Phase 5: Trade Decision Engine — 2026-07-19
+**Commit:** `f79845b`
 
-### Known issues (not fixed this session — see [PROJECT_STATUS.md](PROJECT_STATUS.md) for full list)
-- Phase 4 (`option_confirmation.py`, `hull_suite.py`, `supertrend.py`) is fully implemented and unit-tested but not called from `main.py`.
-- `test_symbol_formats.py` makes an unconditional live network call, unlike the properly-gated `test_integration.py`.
-- `test_option_chain_correct.py` / `test_option_chain_final.py` are leftover exploration scripts that execute live API calls as a pytest-collection side effect.
-- Two cosmetic message-string test failures remain in `test_option_confirmation.py`.
-- `README.md` still documents the legacy Phase 2 workflow as primary, not the current Phase 3 workflow.
+- Added `trade_decision.py`: `TradeDecision` (standardized frozen dataclass), `CapitalAllocator`/`FixedAmountAllocator` (approved fixed-₹20,000-per-trade rule with optional shared daily pool), `DecisionStore`/`InMemoryDecisionStore` (duplicate-trade prevention + pool tracking), `make_trade_decision()` (pure function, no client/broker dependency, reusable for future backtesting).
+- Added the approved time-based exit rule (`PRD.md` §7, the strategy's Step 5 "The Exit Plan"): every eligible decision carries a 09:15–09:18 exit window with a 09:20 deadline for the next trading day, computed via `next_trading_day()` (weekends skipped; NSE holidays not modeled, a documented limitation).
+- Wired into `main.py` as Step 5, immediately after Option Confirmation.
+- `PRD.md` §7 and §8 updated from "not implemented, not specified" to approved, specified rules. `scanner.py` CONFIG gained `MAX_CAPITAL_PER_TRADE` and `TOTAL_CAPITAL`.
+- Added `test_trade_decision.py` (32 tests).
 
----
+## [0.1.0] — Wire Phase 4 (Option Confirmation Engine) into main.py — 2026-07-19
+**Commit:** `68fab7a`
+
+- Added `hull_suite.py`, `supertrend.py`, `option_confirmation.py` to the repository (previously untracked, isolated).
+- `main.py` gained Step 4: Option Confirmation — every spot-qualified candidate is now run through `confirm_option_trade`.
+- `spot_validation.validate_spot_chart` extended to return the spot price and 5-min closes/highs/lows it already fetched, so Phase 4 reuses that data instead of a second live fetch.
+- Added `test_option_confirmation.py`, `test_phase3_to_phase4_handoff.py`.
+
+## [0.1.0] — Fix live Groww API rejections in Phase 3 data collection — 2026-07-19
+**Commit:** `f5044d0`
+
+- Fixed `candle_interval='5min'` (rejected outright by the live API) → `GrowwAPI.CANDLE_INTERVAL_MIN_5`, across `sentiment.py`, `intraday_screening.py`, `spot_validation.py`.
+- Fixed `sentiment.py`'s Nifty50 symbol: `'NSE-NIFTY50'` (does not resolve) → `'NSE-NIFTY'` (verified against the live instrument list).
+- Added regression-guard tests asserting exact API call arguments; added `test_intraday_screening.py`, `test_spot_validation.py` (previously zero coverage for either module).
+
+## [0.1.0] — Add permanent AI context documentation set — 2026-07-19
+**Commit:** `f63baa4`
+
+- Added `AI_CONTEXT.md`, `PROJECT_STATUS.md`, `PRD.md`, `ARCHITECTURE.md`, `ROADMAP.md`, `CHANGELOG.md` (this file), `CONTRIBUTING_AI.md`.
 
 ## [0.1.0] — Phase 3: Spot Qualification Engine — 2026-07-19
-**Commit:** `6c19e96` — *Phase 3: Spot Qualification Engine - BTST Sniper Strategy Implementation*
+**Commit:** `6c19e96`
 
-- Added `sentiment.py` (Nifty50 BULLISH/BEARISH/NEUTRAL detection)
-- Added `intraday_screening.py` (top-5 gainer/loser ranking)
-- Added `spot_validation.py` (previous-day breakout, RSI, wick rejection)
-- Added `indicators.py` (RSI, wick % primitives shared across modules)
-- Rewrote `main.py` to orchestrate the new Phase 3 workflow (superseding the Phase 2 call path)
-- Added `test_sentiment.py`
+- Added `sentiment.py` (Nifty50 BULLISH/BEARISH/NEUTRAL detection), `intraday_screening.py` (top-5 gainer/loser ranking), `spot_validation.py` (previous-day breakout, RSI, wick rejection), `indicators.py` (RSI, wick % primitives).
+- Rewrote `main.py` to orchestrate the new Phase 3 workflow (superseding the Phase 2 call path).
+- Added `test_sentiment.py`.
 
 ## Phase 3: Complete authentication system and V2 candle format integration — 2026-07-19
 **Commit:** `469ebb1`
 
-- `groww_connection.py`: added TOTP-based access-token exchange, cached-token server-side validation probe, dual API-key/access-token fallback strategy
-- Adapted OHLCV parsing to Groww's V2 candle format (list-of-lists, `open`/`open_interest` nullable)
+- `groww_connection.py`: added TOTP-based access-token exchange, cached-token server-side validation probe, dual API-key/access-token fallback strategy.
+- Adapted OHLCV parsing to Groww's V2 candle format (list-of-lists, `open`/`open_interest` nullable).
 
 ## Phase 3: Historical Market Data Integration — Real Groww API Implementation — 2026-07-18
 **Commit:** `1ce3fe1`
 
-- Replaced placeholder/mock OHLCV fetching with real `client.get_historical_candles` integration in `scanner.py`
-- Added defensive response validation (`isinstance` checks, per-candle error skipping) to `fetch_ohlcv`
+- Replaced placeholder/mock OHLCV fetching with real `client.get_historical_candles` integration in `scanner.py`.
+- Added defensive response validation (`isinstance` checks, per-candle error skipping) to `fetch_ohlcv`.
 
 ## Phase 2: Implement BTST Scanner with 6-Rule Evaluation Engine — 2026-07-18
 **Commit:** `05c0655`
 
-- Added `scanner.py`: `CONFIG` dict, SMA/ATR calculation, 6-rule evaluation engine (`evaluate_rules`), result building and console table formatting (`format_output`)
-- Added `universe.py`: NSE F&O underlying universe extraction
-- Added `test_scanner.py`, `test_groww_connection.py`
+- Added `scanner.py`: `CONFIG` dict, SMA/ATR calculation, 6-rule evaluation engine (`evaluate_rules`), result building and console table formatting (`format_output`).
+- Added `universe.py`: NSE F&O underlying universe extraction.
+- Added `test_scanner.py`, `test_groww_connection.py`.
 
 ## Initial BTST Sniper project — 2026-07-18
 **Commit:** `1bfe60c`
 
-- Initial repository scaffold: `groww_connection.py`, `pyproject.toml`, `.env.example`, `README.md`
+- Initial repository scaffold: `groww_connection.py`, `pyproject.toml`, `.env.example`, `README.md`.
 
 ---
 *Cross-references: [PROJECT_STATUS.md](PROJECT_STATUS.md) (current state) · [ROADMAP.md](ROADMAP.md) (what's next) · [ARCHITECTURE.md](ARCHITECTURE.md) (what exists now).*
