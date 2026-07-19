@@ -47,8 +47,10 @@ Builds the exact broker order payload an approved `TradeDecision` requires and l
 - Added Excel export for backtest reports (`write_backtest_report_excel`) and saved the first real run's results into `backtest_results/`.
 - **Found and fixed a third, more fundamental gap, raised by the user inspecting that first backtest's output**: Phase 5's position sizing (`quantity = floor(allocated_capital / ask)`) was equities-shaped, with no concept of an exchange-defined options lot at all — it produced a RELIANCE quantity of 609 against a real lot size of 500, a quantity no exchange could actually execute. `option_confirmation.get_lot_size` now looks up the real lot size live (`client.get_instrument_by_groww_symbol`); `make_trade_decision` now sizes every trade as whole `CONFIG['LOTS_PER_TRADE']` (default 1) lots, rejecting outright rather than partially filling or downsizing when even the configured lot count can't be afforded. See [CHANGELOG.md](CHANGELOG.md).
 
+- The saved sample backtest was re-run after the lot-size fix: trade count dropped from 15 to 12 (three previously-approved trades now correctly rejected — one real lot exceeded the ₹20,000 ceiling), win rate 42.9% → 36.4%, P&L −₹7,876 → −₹5,594. `backtest_results/` now reflects the corrected run. See [PROJECT_STATUS.md](PROJECT_STATUS.md).
+
 **Remaining before this phase closes:**
-- A larger, longer, full-universe backtest run, now that the pipeline is verified correct on a small sample (note: the sample backtest report already saved in `backtest_results/` predates the lot-size fix and should be re-run before drawing any conclusions from it).
+- A larger, longer, full-universe backtest run, now that the pipeline (including lot-size-aware sizing) is verified correct on a small sample.
 - Solve the `get_contracts`-can't-enumerate-expired-expiries limitation if deeper historical backtesting is wanted.
 - A full live end-to-end run on an actual trading day (still pending — no verification to date has been full-pipeline-live on a real trading session).
 - The credential-rotation recommendation from the earlier hygiene pass.

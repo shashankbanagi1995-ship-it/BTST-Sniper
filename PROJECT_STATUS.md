@@ -14,16 +14,20 @@
 
 **Phase 7 (Execution Engine, dry-run only) — built and wired into `main.py`.** Phase 3 (Spot Qualification), Phase 4 (Option Confirmation), Phase 5 (Trade Decision Engine), and Phase 7 (Execution Engine, dry-run only, as Step 6) are all implemented and connected end-to-end in `main.py`. Phase 6 (Backtesting Engine) is implemented and has now been **run for real** against live historical data (see Verification below) — it is invoked separately (`backtest.run_backtest(...)`), not from `main.py`, since replaying history isn't part of a live day's run.
 
-## Verification: First Real Backtest Run
+## Verification: Real Backtest Runs
 
-`backtest.py` was run against real Groww historical data: 37 liquid NSE F&O symbols, 2026-07-06 to 2026-07-17 (10 trading days). This surfaced and led to fixing **two real bugs** (see Critical Bugs below) before it produced a trustworthy result:
+`backtest.py` was run twice against real Groww historical data over the same window: 37 liquid NSE F&O symbols, 2026-07-06 to 2026-07-17 (10 trading days).
 
-- **15 trades taken, 6 wins / 8 losses (1 unresolved — no exit data available), 42.9% win rate, total P&L −₹7,876.26** over this specific window.
-- Every trade's quantity was consistent with the ₹20,000 fixed capital cap (e.g. 3,845 units of a ₹5.20 option ≈ ₹19,994) — **but this quantity was itself wrong**: it was a raw `floor(capital / ask)` share-style count with no options-lot awareness (e.g. a RELIANCE trade of 609, not a multiple of RELIANCE's real 500 lot size). See Bug 3 below, found and fixed 2026-07-19. **The saved report in `backtest_results/` predates this fix and should not be used to judge real, executable quantities** — it remains useful only as a record of which candidates the technical rules would have signaled.
+**Run 1 (pre lot-size fix)**: surfaced and led to fixing two real bugs (wrong expiry, spread-gate epsilon — see Critical Bugs below) before producing 15 trades, 42.9% win rate, total P&L −₹7,876.26. Every quantity matched the ₹20,000 cap arithmetically but was itself wrong — a raw `floor(capital / ask)` share-style count with no lot awareness (e.g. RELIANCE quantity 609, not a multiple of the real 500 lot size).
 
-**This is a pipeline-correctness verification, not a strategy performance verdict** — 10 days and 37 (out of ~210) symbols is far too small a sample to conclude anything about the strategy's real edge. It confirms the backtest engine now produces plausible, real trades; it does not confirm or refute profitability, and its quantities need re-verifying against the lot-size fix in a re-run. A larger, longer, full-universe run is still needed for that.
+**Run 2 (post lot-size fix, current)**: same window and symbol list, re-run after fixing Bug 3 (see Critical Bugs below).
+- **12 trades taken, 4 wins / 7 losses (1 unresolved — no exit data available), 36.4% win rate, total P&L −₹5,593.98.**
+- Every quantity is now a clean multiple of its contract's real exchange lot size (e.g. RELIANCE 500, MARUTI 50, ITC 1725) — verified by hand against each row in `backtest_results/backtest_2026-07-06_to_2026-07-17.csv`.
+- **Trade count dropped from 15 to 12**: ADANIENT PUT, AXISBANK CALL, and JSWSTEEL CALL — all approved in Run 1 — are now correctly rejected, because one real lot of those contracts costs more than the ₹20,000 ceiling. Run 1's floor-based sizing was silently hiding this by fitting *some* (non-lot) quantity under the cap regardless of the real lot economics.
 
-Full report: `backtest_results/backtest_2026-07-06_to_2026-07-17.csv`/`.xlsx` (written by `write_backtest_report_csv`/`write_backtest_report_excel`) and the console report from `format_backtest_report`.
+**Both runs are pipeline-correctness verifications, not strategy performance verdicts** — 10 days and 37 (out of ~210) symbols is far too small a sample to conclude anything about the strategy's real edge, and the P&L/win-rate changed materially between runs purely from a sizing-correctness fix, not a strategy change. A larger, longer, full-universe run is still needed before drawing any conclusion about profitability.
+
+Full report: `backtest_results/backtest_2026-07-06_to_2026-07-17.csv`/`.xlsx` (written by `write_backtest_report_csv`/`write_backtest_report_excel`, reflects Run 2) and the console report from `format_backtest_report`.
 
 ## Overall Completion %
 
