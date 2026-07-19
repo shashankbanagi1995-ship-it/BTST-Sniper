@@ -21,6 +21,25 @@ def _rsi_ready_candles(start_price=2500, step=1.0, count=20):
     return candles
 
 
+def _call_qualifying_candles():
+    """20 candles with a moderate up-bias: RSI(14) ~= 63.8, within [50, 75]
+    for CALL, with small wicks and a final close of 2510 (used to test the
+    full validate_spot_chart success path, since a purely monotonic uptrend
+    like _rsi_ready_candles() drives RSI to 100, outside the CALL range).
+    """
+    closes = [2502, 2501, 2503, 2502, 2504, 2503, 2505, 2504, 2506, 2505,
+              2507, 2506, 2508, 2507, 2509, 2508, 2510, 2509, 2511, 2510]
+    candles = []
+    prev_close = closes[0] - 1
+    for i, close in enumerate(closes):
+        open_price = prev_close
+        high = max(open_price, close) + 0.3
+        low = min(open_price, close) - 0.3
+        candles.append([f'2026-07-17 09:{15 + i:02d}:00', open_price, high, low, close, 1000])
+        prev_close = close
+    return candles
+
+
 class TestGetPreviousDayHighLow(unittest.TestCase):
     def test_requests_correct_symbol_and_interval(self):
         """Regression guard: must request the daily interval via the SDK constant."""
@@ -84,6 +103,9 @@ class TestGetIntradayRsiAndWicks(unittest.TestCase):
         self.assertIn('rsi', result)
         self.assertIn('current_price', result)
         self.assertIn('has_long_wicks', result)
+        self.assertIn('closes', result)
+        self.assertIn('highs', result)
+        self.assertIn('lows', result)
 
 
 class TestValidateSpotChart(unittest.TestCase):
@@ -91,10 +113,11 @@ class TestValidateSpotChart(unittest.TestCase):
         mock_client = Mock()
         mock_client.get_historical_candles.return_value = {'candles': []}
 
-        is_valid, reason = validate_spot_chart(mock_client, "RELIANCE", "CALL", {})
+        is_valid, reason, details = validate_spot_chart(mock_client, "RELIANCE", "CALL", {})
 
         self.assertFalse(is_valid)
         self.assertIn("previous day", reason.lower())
+        self.assertIsNone(details)
 
     def test_rejects_invalid_trade_type(self):
         mock_client = Mock()
@@ -106,10 +129,33 @@ class TestValidateSpotChart(unittest.TestCase):
 
         mock_client.get_historical_candles.side_effect = fake_get_historical_candles
 
-        is_valid, reason = validate_spot_chart(mock_client, "RELIANCE", "SHORT", {})
+        is_valid, reason, details = validate_spot_chart(mock_client, "RELIANCE", "SHORT", {})
 
         self.assertFalse(is_valid)
         self.assertIn("Invalid trade_type", reason)
+        self.assertIsNone(details)
+
+    def test_returns_details_for_phase4_handoff_on_success(self):
+        """Regression guard: Phase 4 wiring in main.py relies on these exact keys."""
+        mock_client = Mock()
+
+        def fake_get_historical_candles(**kwargs):
+            if kwargs['candle_interval'] == GrowwAPI.CANDLE_INTERVAL_DAY:
+                # Previous day high/low well below the qualifying candle series
+                return {'candles': [['2026-07-16', 2400, 2420, 2390, 2410, 100000]]}
+            return {'candles': _call_qualifying_candles()}
+
+        mock_client.get_historical_candles.side_effect = fake_get_historical_candles
+
+        is_valid, reason, details = validate_spot_chart(mock_client, "RELIANCE", "CALL", {})
+
+        self.assertTrue(is_valid, reason)
+        self.assertIsNotNone(details)
+        self.assertIn('current_price', details)
+        self.assertIn('closes_5min', details)
+        self.assertIn('highs_5min', details)
+        self.assertIn('lows_5min', details)
+        self.assertEqual(len(details['closes_5min']), 20)
 
 
 if __name__ == '__main__':

@@ -26,6 +26,15 @@ CONFIG = {
     'RSI_PUT_MIN': 25,                    # PUT entry: RSI >= 25
     'RSI_PUT_MAX': 45,                    # PUT entry: RSI <= 45 (oversold)
     'MAX_WICK_PERCENT': 30,               # Reject candles with wicks > 30%
+
+    # Phase 4: Option Confirmation Engine (Technical Indicators)
+    'HULL_SUITE_LENGTH': 32,              # Hull Suite MA length (WMA-based)
+    'SUPERTREND_PERIOD': 10,              # SuperTrend ATR period
+    'SUPERTREND_MULTIPLIER': 3.0,         # SuperTrend band multiplier
+    'MAX_SPREAD_PERCENT': 2.0,            # Max bid-ask spread % for entry
+    'NEAR_ITM_DISTANCE_PCT': 2.0,         # Max distance from spot for near-ITM (%)
+    'MIN_OPEN_INTEREST': 100,             # Minimum OI for option
+    'MIN_VOLUME_LOTS': 50,                # Minimum volume in lots
 }
 
 LOOKBACK_DAYS = 1  # Phase 3: Only today's data for intraday screening

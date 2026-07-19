@@ -1,4 +1,4 @@
-"""BTST Sniper entry point - Phase 3: Spot Qualification Engine."""
+"""BTST Sniper entry point - Phase 3 (Spot Qualification) + Phase 4 (Option Confirmation)."""
 
 from datetime import datetime
 
@@ -8,18 +8,53 @@ from scanner import CONFIG
 from sentiment import get_nifty_sentiment, format_sentiment_message
 from intraday_screening import get_top_gainers_losers, format_gainers_losers_output
 from spot_validation import validate_spot_chart, format_spot_validation_result
+from option_confirmation import confirm_option_trade, format_confirmed_option
+
+
+def _confirm_candidate(client, candidate: dict, trade_type: str, config: dict) -> list:
+    """Run Phase 4 confirmation for one spot-qualified candidate.
+
+    Returns a one-item list with the confirmed option dict on success, or an
+    empty list on rejection/error -- so a single candidate's failure (bad
+    option-chain data, an unexpected exception) never stops the rest of the
+    scan, matching the defensive pattern used throughout Phase 3.
+    """
+    symbol = candidate["symbol"]
+    try:
+        is_confirmed, message, option = confirm_option_trade(
+            client,
+            symbol,
+            trade_type,
+            candidate["current_price"],
+            candidate["closes_5min"],
+            candidate["highs_5min"],
+            candidate["lows_5min"],
+            config,
+        )
+    except Exception as error:
+        print(f"  ✗ {symbol:<10} {trade_type:>4} option confirmation error - {error}")
+        return []
+
+    if is_confirmed:
+        print(f"  ✓ {symbol:<10} {trade_type:>4} option CONFIRMED")
+        return [option]
+
+    print(f"  ✗ {symbol:<10} {trade_type:>4} option not confirmed - {message}")
+    return []
 
 
 def main() -> int:
     """
-    Phase 3: Spot Qualification Engine
-    
+    Phase 3 (Spot Qualification) + Phase 4 (Option Confirmation)
+
     Workflow:
     1. 2:55 PM: Determine market sentiment (Nifty % change)
     2. 2:55 PM: Rank NSE F&O underlyings by intraday % change
     3. 2:55 PM: Select Top 5 Gainers (for CALLS) and Top 5 Losers (for PUTS)
     4. 3:20 PM: Validate spot chart for qualified candidates
-    5. Output: Qualified CALL and PUT candidates ready for Phase 4 (Option Confirmation)
+    5. 3:20 PM: Confirm option trade (chain, strike, spread/OI/volume, Hull
+       Suite + SuperTrend alignment) for each spot-qualified candidate
+    6. Output: Confirmed option trades, if any
     """
     try:
         # Phase 3.1: Connect to Groww
@@ -92,63 +127,86 @@ def main() -> int:
         
         qualified_calls = []
         qualified_puts = []
-        
+
         # Validate gainers for CALL trades
         print("Validating TOP 5 GAINERS for CALL entry rules...")
         for gainer in gainers:
             symbol = gainer['symbol']
-            is_valid, reason = validate_spot_chart(client, symbol, "CALL", CONFIG)
-            
+            is_valid, reason, details = validate_spot_chart(client, symbol, "CALL", CONFIG)
+
             if is_valid:
-                qualified_calls.append(symbol)
+                qualified_calls.append({"symbol": symbol, **details})
                 print(f"  ✓ {symbol:<10} QUALIFIED for CALL")
             else:
                 print(f"  ✗ {symbol:<10} REJECTED - {reason}")
-        
+
         print()
-        
+
         # Validate losers for PUT trades
         print("Validating TOP 5 LOSERS for PUT entry rules...")
         for loser in losers:
             symbol = loser['symbol']
-            is_valid, reason = validate_spot_chart(client, symbol, "PUT", CONFIG)
-            
+            is_valid, reason, details = validate_spot_chart(client, symbol, "PUT", CONFIG)
+
             if is_valid:
-                qualified_puts.append(symbol)
+                qualified_puts.append({"symbol": symbol, **details})
                 print(f"  ✓ {symbol:<10} QUALIFIED for PUT")
             else:
                 print(f"  ✗ {symbol:<10} REJECTED - {reason}")
-        
+
         print()
-        
+
         # Phase 3.6: Summary and Output
         print("=" * 60)
         print("QUALIFIED CANDIDATES - READY FOR OPTION CONFIRMATION (Phase 4)")
         print("=" * 60)
         print()
-        
+
         if qualified_calls:
             print(f"📈 CALL CANDIDATES ({len(qualified_calls)}):")
-            for symbol in qualified_calls:
-                print(f"   • {symbol}")
+            for candidate in qualified_calls:
+                print(f"   • {candidate['symbol']}")
         else:
             print("📈 CALL CANDIDATES: None qualified")
-        
+
         print()
-        
+
         if qualified_puts:
             print(f"📉 PUT CANDIDATES ({len(qualified_puts)}):")
-            for symbol in qualified_puts:
-                print(f"   • {symbol}")
+            for candidate in qualified_puts:
+                print(f"   • {candidate['symbol']}")
         else:
             print("📉 PUT CANDIDATES: None qualified")
-        
+
         print()
         print(f"Total qualified candidates: {len(qualified_calls) + len(qualified_puts)}")
         print()
-        print("Next step: Phase 4 (Option Confirmation Engine)")
+
+        # Phase 4: Option Confirmation Engine
         print("=" * 60)
-        
+        print("STEP 4: OPTION CONFIRMATION (Phase 4)")
+        print("=" * 60)
+        print()
+
+        confirmed_trades = []
+
+        for candidate in qualified_calls:
+            confirmed_trades.extend(
+                _confirm_candidate(client, candidate, "CALL", CONFIG)
+            )
+
+        for candidate in qualified_puts:
+            confirmed_trades.extend(
+                _confirm_candidate(client, candidate, "PUT", CONFIG)
+            )
+
+        print()
+        print("=" * 60)
+        print(f"CONFIRMED OPTION TRADES: {len(confirmed_trades)}")
+        print("=" * 60)
+        for option in confirmed_trades:
+            print(format_confirmed_option(option))
+
         return 0
     
     except Exception as e:
