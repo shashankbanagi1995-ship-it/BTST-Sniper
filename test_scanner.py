@@ -720,18 +720,24 @@ class TestFetchOHLCV(unittest.TestCase):
         self.fetch_ohlcv = fetch_ohlcv
 
     def _mock_client_success(self, symbol, num_candles=55):
-        """Create a mock client that returns valid historical data."""
+        """Create a mock client that returns valid historical data.
+        
+        Uses the real Groww V2 candle format:
+            [timestamp_str, open, high, low, close, volume, open_interest]
+        open_interest is None for CASH segment instruments.
+        """
         mock_client = MagicMock()
         mock_client.get_historical_candles.return_value = {
             'candles': [
-                {
-                    'date': f'2024-01-{(i % 30) + 1:02d}',
-                    'open': 100.0 + i * 0.5,
-                    'high': 102.0 + i * 0.5,
-                    'low': 98.0 + i * 0.5,
-                    'close': 101.0 + i * 0.5,
-                    'volume': 1_000_000 + (i * 10_000),
-                }
+                [
+                    f'2024-01-{(i % 30) + 1:02d}T00:00:00',  # [0] timestamp
+                    100.0 + i * 0.5,                           # [1] open
+                    102.0 + i * 0.5,                           # [2] high
+                    98.0 + i * 0.5,                            # [3] low
+                    101.0 + i * 0.5,                           # [4] close
+                    1_000_000 + (i * 10_000),                  # [5] volume
+                    None,                                       # [6] OI (null for CASH)
+                ]
                 for i in range(num_candles)
             ]
         }
@@ -789,23 +795,18 @@ class TestFetchOHLCV(unittest.TestCase):
         self.assertIsNone(result)
 
     def test_fetch_ohlcv_malformed_candle_missing_fields(self):
-        """Test fetch_ohlcv skips malformed candles with missing fields."""
+        """Test fetch_ohlcv skips malformed candles with missing fields.
+        
+        In the V2 list format a candle with fewer than 6 elements is missing
+        core OHLCV fields and must be skipped.  The second candle is complete.
+        """
         mock_client = MagicMock()
         mock_client.get_historical_candles.return_value = {
             'candles': [
-                {
-                    'date': '2024-01-01',
-                    'open': 100.0,
-                    # Missing high, low, close, volume
-                },
-                {
-                    'date': '2024-01-02',
-                    'open': 101.0,
-                    'high': 102.0,
-                    'low': 99.0,
-                    'close': 101.0,
-                    'volume': 1_000_000,  # Valid
-                }
+                # Too short — only 2 elements, missing high/low/close/volume
+                ['2024-01-01T00:00:00', 100.0],
+                # Complete V2 candle
+                ['2024-01-02T00:00:00', 101.0, 102.0, 99.0, 101.0, 1_000_000, None],
             ]
         }
         
@@ -817,26 +818,18 @@ class TestFetchOHLCV(unittest.TestCase):
         self.assertEqual(result[0]['close'], 101.0)
 
     def test_fetch_ohlcv_malformed_candle_invalid_values(self):
-        """Test fetch_ohlcv skips candles with non-numeric values."""
+        """Test fetch_ohlcv skips candles with non-numeric price values.
+        
+        In V2 list format index [1] is open.  A non-numeric string there causes
+        float() to raise ValueError which the parser catches and skips the candle.
+        """
         mock_client = MagicMock()
         mock_client.get_historical_candles.return_value = {
             'candles': [
-                {
-                    'date': '2024-01-01',
-                    'open': 'not_a_number',
-                    'high': 102.0,
-                    'low': 99.0,
-                    'close': 101.0,
-                    'volume': 1_000_000,
-                },
-                {
-                    'date': '2024-01-02',
-                    'open': 101.0,
-                    'high': 102.0,
-                    'low': 99.0,
-                    'close': 101.0,
-                    'volume': 1_000_000,  # Valid
-                }
+                # open (index 1) is a non-numeric string → float() raises ValueError
+                ['2024-01-01T00:00:00', 'not_a_number', 102.0, 99.0, 101.0, 1_000_000, None],
+                # Complete valid candle
+                ['2024-01-02T00:00:00', 101.0, 102.0, 99.0, 101.0, 1_000_000, None],
             ]
         }
         
@@ -925,14 +918,20 @@ class TestFetchOHLCV(unittest.TestCase):
         self.assertEqual(call_args.kwargs['exchange'], 'NSE')
 
     def test_fetch_ohlcv_does_not_raise_on_partial_malformed_data(self):
-        """Test fetch_ohlcv processes partial valid data without raising."""
+        """Test fetch_ohlcv processes partial valid data without raising.
+        
+        Mixed list of 2 valid and 2 malformed V2 candles:
+          - too short (< 6 elements)            → skipped by length guard
+          - None in date position (index 0)      → skipped by None-core guard
+        Only the 2 well-formed candles must appear in the result.
+        """
         mock_client = MagicMock()
         mock_client.get_historical_candles.return_value = {
             'candles': [
-                {'open': 100},  # Malformed
-                {'date': '2024-01-01', 'open': 101.0, 'high': 102.0, 'low': 99.0, 'close': 101.0, 'volume': 1_000_000},
-                {'high': 'bad'},  # Malformed
-                {'date': '2024-01-02', 'open': 102.0, 'high': 103.0, 'low': 100.0, 'close': 102.0, 'volume': 1_000_100},
+                ['2024-01-01T00:00:00'],                                            # too short → skip
+                ['2024-01-01T00:00:00', 101.0, 102.0, 99.0, 101.0, 1_000_000, None],  # valid
+                [None, 102.0, 103.0, 100.0, 102.0, 1_000_100, None],              # None date → skip
+                ['2024-01-02T00:00:00', 102.0, 103.0, 100.0, 102.0, 1_000_100, None],  # valid
             ]
         }
         

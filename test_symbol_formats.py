@@ -84,7 +84,11 @@ def test_symbol_formats():
         print(f"\n✓ Credentials available. Testing with live API...")
         print("-" * 90)
         
-        client = GrowwAPI(api_key, api_secret)
+        # GrowwAPI.__init__(token) takes exactly one argument — the access token.
+        # Passing raw api_key + api_secret was never valid in SDK v1.5.0.
+        # connect() handles the TOTP/approval exchange and returns a ready client.
+        from groww_connection import connect
+        client = connect()
         
         # Prepare date range (last 5 days for quick test)
         end_date = datetime.now()

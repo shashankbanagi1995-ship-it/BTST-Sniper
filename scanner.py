@@ -102,31 +102,47 @@ def fetch_ohlcv(
             debug_print(f"Empty candles list for {symbol}")
             return None
         
-        # Parse each candle, skipping any malformed entries
+        # Parse each candle.
+        # V2 format (get_historical_candles): list of lists
+        #   [timestamp_str, open, high, low, close, volume, open_interest]
+        # open/open_interest may be None for equity daily candles.
         ohlcv_data = []
         for i, candle in enumerate(candles):
             try:
-                # Validate that candle is a dict with required fields
-                if not isinstance(candle, dict):
-                    debug_print(f"Candle {i} for {symbol} is not a dict: {type(candle).__name__}")
+                if not isinstance(candle, (list, tuple)) or len(candle) < 6:
+                    debug_print(f"Candle {i} for {symbol} has unexpected format: {type(candle).__name__}")
                     continue
-                
-                required_fields = ['open', 'high', 'low', 'close', 'volume']
-                if not all(field in candle for field in required_fields):
-                    missing = [f for f in required_fields if f not in candle]
-                    debug_print(f"Missing fields in candle {i} for {symbol}: {missing}")
+
+                date_val   = candle[0]
+                open_val   = candle[1]
+                high_val   = candle[2]
+                low_val    = candle[3]
+                close_val  = candle[4]
+                volume_val = candle[5]
+
+                # Skip candles missing core price or volume data
+                if any(v is None for v in [date_val, high_val, low_val, close_val, volume_val]):
+                    debug_print(f"Candle {i} for {symbol} has None in core fields, skipping")
                     continue
-                
-                # Parse OHLCV values as proper types
+
+                # open can be None for daily CASH candles; close is always
+                # within [low, high] so it is a valid same-bar substitute.
+                if open_val is None:
+                    open_val = close_val
+
+                # Parse OHLCV values as proper types.
+                # Normalise timestamp: the V2 API returns 'YYYY-MM-DDTHH:MM:SS';
+                # keep only the date portion so downstream code uses '%Y-%m-%d'.
+                date_str = str(date_val).split('T')[0]
                 ohlcv_data.append({
-                    'date': str(candle.get('date', '')),
-                    'open': float(candle['open']),
-                    'high': float(candle['high']),
-                    'low': float(candle['low']),
-                    'close': float(candle['close']),
-                    'volume': int(candle['volume']),
+                    'date': date_str,
+                    'open': float(open_val),
+                    'high': float(high_val),
+                    'low': float(low_val),
+                    'close': float(close_val),
+                    'volume': int(volume_val),
                 })
-            except (ValueError, TypeError, KeyError) as e:
+            except (ValueError, TypeError, IndexError) as e:
                 # Skip malformed candle and continue with next
                 debug_print(f"Failed to parse candle {i} for {symbol}: {type(e).__name__}: {e}")
                 continue
@@ -149,7 +165,7 @@ def fetch_ohlcv(
 
 
 def validate_ohlcv_data(
-    ohlcv_data: List[Dict[str, Any]], min_required_candles: int
+    ohlcv_data: List[Dict[str, Any]], min_required_candles: int = MIN_REQUIRED_CANDLES
 ) -> Tuple[bool, Optional[str]]:
     """
     Validate OHLCV data integrity.
@@ -232,7 +248,7 @@ def calculate_atr(
 
 
 def calculate_metrics(
-    ohlcv_data: List[Dict[str, Any]], config: Dict[str, Any]
+    ohlcv_data: List[Dict[str, Any]], config: Dict[str, Any] = CONFIG
 ) -> Dict[str, Any]:
     """
     Calculate all technical metrics from OHLCV data.
