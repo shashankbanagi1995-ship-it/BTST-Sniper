@@ -339,7 +339,7 @@ class TestIndicatorConfirmation:
             trade_type="CALL"
         )
         assert is_valid, f"Should confirm CALL in bullish: {msg}"
-        assert "Bullish" in msg
+        assert "CALL alignment confirmed" == msg
     
     def test_call_confirmation_invalid(self):
         """Test CALL rejection in bearish setup."""
@@ -362,7 +362,7 @@ class TestIndicatorConfirmation:
             trade_type="PUT"
         )
         assert is_valid, f"Should confirm PUT in bearish: {msg}"
-        assert "Bearish" in msg
+        assert "PUT alignment confirmed" == msg
     
     def test_put_confirmation_invalid(self):
         """Test PUT rejection in bullish setup."""

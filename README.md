@@ -1,105 +1,70 @@
 # BTST Sniper
 
-A lightweight, rule-based scanner for NSE F&O BTST opportunities. It verifies Groww access, downloads the NSE F&O underlying-symbol universe, then scans for intraday trading setups based on technical criteria.
+A rule-based BTST (Buy Today, Sell Tomorrow) options scanner for NSE F&O stocks, built on the Groww Trading API. It screens the market at fixed points in the trading day, confirms candidates against a defined set of technical rules, and produces a shortlist of trade decisions for a human to act on. **It does not place orders or manage risk on its own** — see [PRD.md](PRD.md) for exactly what is and isn't implemented.
 
-## Phase 2: Scanner Engine
+For the full picture (architecture, strategy rules, current implementation status, roadmap), start with [AI_CONTEXT.md](AI_CONTEXT.md) — it links to everything else.
 
-The scanner evaluates each NSE F&O underlying against 6 technical rules to identify qualifying stocks. Results are sorted by volume ratio and printed in a clean table format.
+## What it does
 
-### BTST Rules
+Running `main.py` walks through five steps, in order:
 
-A stock qualifies only if **all 6 rules pass**:
+1. **Market sentiment** — Nifty50 intraday % change, classified BULLISH / BEARISH / NEUTRAL.
+2. **Intraday screening** — ranks all NSE F&O underlyings by intraday % change; takes the top 5 gainers (CALL candidates) and top 5 losers (PUT candidates).
+3. **Spot chart validation** — for each candidate: must have broken the previous day's high (CALL) or low (PUT), have RSI(14) in the qualifying range, and show no long-wick indecision candles. A **manual news-verification checkpoint** sits before this step by design — the script pauses for you to check quarterly results, AGM/corporate actions, and news before continuing.
+4. **Option confirmation** — for each spot-qualified candidate: fetches the option chain, selects a valid near-ITM strike (spread/OI/volume gates), and confirms directional alignment against Hull Suite and SuperTrend.
+5. **Trade decision** — applies final eligibility (duplicate-trade prevention, fixed capital allocation per trade) and produces a standardized decision, including the mandatory **time-based exit window** (09:15–09:18, hard deadline 09:20, the next trading day) — this strategy has no price-based stop-loss or target; the exit is unconditional on P&L.
 
-1. **Rule 1**: Close > 20-period SMA
-2. **Rule 2**: 20 SMA > 50 SMA
-3. **Rule 3**: Today's close breaks above the previous 20-day high (excluding today's candle)
-4. **Rule 4**: Today's volume ≥ 1.5× average volume of the previous 20 sessions
-5. **Rule 5**: ATR(14) / Close < configurable threshold (default: 1.5%)
-6. **Rule 6**: Daily turnover (close × volume) ≥ configurable minimum (default: 50M INR)
-
-### Example Output
-
-```
-Groww connection successful. NSE F&O access is enabled.
-Active segments: CASH, FNO
-NSE F&O underlyings downloaded: 225
-
-Scanning for BTST opportunities...
-
-Symbol   Close      20-SMA     50-SMA     20-High    Vol Ratio  ATR%     Turnover       
-------------------------------------------------------------------------------------------------------
-RELIANCE 2500.50    2450.25    2400.00    2480.00    2.10       1.20     375000000.00   
-INFY     1850.75    1820.50    1800.00    1840.00    1.85       1.10     185000000.00   
-
-Qualifying stocks: 2
-```
+The full, exact rule set is in [PRD.md](PRD.md) §5–8. Nothing beyond this pipeline exists yet — no order placement, no broker integration, no automated exit execution. Current implementation status (what's live-verified vs. built-but-not-wired) is tracked in [PROJECT_STATUS.md](PROJECT_STATUS.md).
 
 ## Setup
 
-1. Install Python 3.9 or later and [uv](https://docs.astral.sh/uv/).
+1. Install Python 3.9+ and [uv](https://docs.astral.sh/uv/).
 2. Clone this repository, then run `uv sync`.
-3. Copy `.env.example` to `.env`.
-4. Create a Groww Trading API key and secret, then place them in `.env`.
+3. Copy `.env.example` to `.env` and add your Groww API key/secret:
+   ```env
+   GROWW_API_KEY=your_api_key
+   GROWW_API_SECRET=your_api_secret
+   ```
+   `.env` is gitignored — never commit it, and never paste real credentials into any other file (including scratch/setup scripts).
+4. Groww API-key approval is required each trading day — see Groww's dashboard.
 5. Run `uv run python main.py`.
-
-Groww API-key approval is required each trading day. This project uses the API key and secret flow; no credentials are stored in source code.
 
 ## Configuration
 
-All credentials and scanner thresholds live in `.env` and `scanner.py`:
+All tunable parameters live in the `CONFIG` dict in [scanner.py](scanner.py), grouped by which phase uses them (sentiment thresholds, RSI/wick ranges, Hull Suite/SuperTrend periods, option liquidity gates, capital allocation). See [ARCHITECTURE.md](ARCHITECTURE.md) §6 for the full reference table. Changing a threshold is a strategy decision, not a routine config tweak — see [PRD.md](PRD.md) §11 before doing so.
 
-### `.env` (Credentials)
-
-```env
-GROWW_API_KEY=your_api_key
-GROWW_API_SECRET=your_api_secret
-```
-
-`.env` is ignored by Git. Do not commit it.
-
-### `scanner.py` (Scanner Configuration)
-
-Edit the `CONFIG` dictionary in [scanner.py](scanner.py) to customize scanning criteria:
-
-```python
-CONFIG = {
-    'SMA_FAST': 20,                  # Fast SMA period (Rule 1, 2)
-    'SMA_SLOW': 50,                  # Slow SMA period (Rule 2)
-    'BREAKOUT_LOOKBACK': 20,         # Lookback for breakout level (Rule 3)
-    'ATR_PERIOD': 14,                # ATR period (Rule 5)
-    'MIN_VOLUME_RATIO': 1.5,         # Min volume multiplier (Rule 4)
-    'MAX_ATR_PERCENT': 0.015,        # Max ATR % threshold (Rule 5) — 1.5%
-    'MIN_TURNOVER': 50_000_000,      # Min daily turnover in INR (Rule 6) — 50M
-}
-
-LOOKBACK_DAYS = 100                  # Historical data window
-DEBUG = False                         # Set True to enable debug output
-```
-
-## Running the Scanner
+## Running
 
 ```bash
 uv run python main.py
 ```
 
-The scanner will:
-1. Verify Groww credentials and F&O access
-2. Download the current NSE F&O universe
-3. Fetch historical OHLCV data for each underlying
-4. Evaluate each stock against all 6 rules
-5. Print qualifying stocks sorted by volume ratio (highest first)
-
-## Error Handling
-
-The connection test retries temporary API failures three times. The scanner gracefully skips symbols with insufficient data and continues processing. It prints actionable messages for missing credentials, unapproved API keys, network failures, missing F&O access, or data validation issues. No stack traces are printed during normal use.
+The manual news-verification prompt (step 3 above) will pause the run with `Press ENTER to continue...` — this is intentional, not a hang.
 
 ## Tests
 
-Run `uv run python -m unittest`.
+```bash
+uv run python -m pytest -q
+```
 
-All unit tests are mocked—they do not call the live Groww API. Tests validate:
-- Technical indicator calculations (SMA, ATR)
-- Data validation logic
-- Rule evaluation (all 6 rules, all combinations)
-- Result building and filtering
-- Output formatting
+Most tests are fully mocked and require no credentials or network access. A subset does require live Groww credentials:
+- `test_integration.py` is marked `@pytest.mark.integration` and auto-skips if `.env` has no credentials (see `conftest.py`).
+- Scripts under [scripts/](scripts/) make live calls when run directly, but are not part of the automated test suite.
+
+## Project layout
+
+Production modules are flat in the repository root (`groww_connection.py`, `universe.py`, `sentiment.py`, `intraday_screening.py`, `spot_validation.py`, `option_confirmation.py`, `hull_suite.py`, `supertrend.py`, `trade_decision.py`, `main.py`), each paired with a `test_*.py`. One-off debug/exploration scripts used during development live in [scripts/](scripts/) and are not part of the pipeline. Superseded historical status docs are archived under [docs/archive/](docs/archive/). Full structure, module responsibilities, and data flow: [ARCHITECTURE.md](ARCHITECTURE.md).
+
+**Note on `scanner.py`:** it holds the shared `CONFIG` used by every phase, plus an earlier 6-rule daily scanner (`scan_symbols` and related functions) that predates the current sentiment-driven workflow above and is no longer called from `main.py`. Its disposition (keep as an explicit alternate mode, or retire) hasn't been decided yet — see [PROJECT_STATUS.md](PROJECT_STATUS.md).
+
+## Documentation
+
+| Doc | Purpose |
+|---|---|
+| [AI_CONTEXT.md](AI_CONTEXT.md) | Start here — project orientation for any contributor (human or AI) |
+| [PRD.md](PRD.md) | The complete, approved strategy specification |
+| [ARCHITECTURE.md](ARCHITECTURE.md) | Modules, data flow, configuration, test architecture |
+| [PROJECT_STATUS.md](PROJECT_STATUS.md) | Current implementation status, blockers, test results |
+| [ROADMAP.md](ROADMAP.md) | What's built, what's next |
+| [CHANGELOG.md](CHANGELOG.md) | History of changes |
+| [CONTRIBUTING_AI.md](CONTRIBUTING_AI.md) | Rules for AI agents contributing to this repo |

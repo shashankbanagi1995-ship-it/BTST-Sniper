@@ -43,8 +43,12 @@ class GrowwConnectionTests(unittest.TestCase):
 
     def test_extracts_unique_nse_fno_underlyings(self):
         instruments = [
+            # RELIANCE has a real NSE CASH 'EQ' listing, so it qualifies.
+            {"exchange": "NSE", "segment": "CASH", "trading_symbol": "RELIANCE", "instrument_type": "EQ"},
             {"exchange": "NSE", "segment": "FNO", "underlying_symbol": "RELIANCE"},
             {"exchange": "NSE", "segment": "FNO", "underlying_symbol": "RELIANCE"},
+            # TCS has no NSE CASH 'EQ' listing in this fixture, so it's excluded
+            # (see test_universe.py for full coverage of this filter's cases).
             {"exchange": "NSE", "segment": "CASH", "underlying_symbol": "TCS"},
             {"exchange": "BSE", "segment": "FNO", "underlying_symbol": "TCS"},
             {"exchange": "NSE", "segment": "FNO", "underlying_symbol": None},

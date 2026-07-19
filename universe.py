@@ -6,7 +6,27 @@ from groww_connection import GrowwConnectionError, retry
 
 
 def extract_nse_fno_symbols(instruments: Iterable[Dict[str, Any]]) -> List[str]:
-    """Return unique NSE symbols that have at least one F&O contract."""
+    """Return unique NSE symbols that have both an equity CASH listing and an F&O contract.
+
+    Groww's F&O segment also lists derivatives on indices (NIFTY, BANKNIFTY,
+    ...) and placeholder/test instruments (e.g. '011NSETEST') under
+    underlying_symbol. This strategy screens individual stocks, which
+    requires fetching real CASH-segment OHLCV for the underlying (see
+    scanner.fetch_ohlcv) -- something indices and test instruments never
+    have, so every downstream fetch for one silently returns None. Requiring
+    a matching NSE CASH 'EQ' listing filters these out at the source instead
+    of relying on each fetch to fail gracefully.
+    """
+    instruments = list(instruments)  # consumed twice below
+
+    equity_symbols = {
+        instrument.get("trading_symbol")
+        for instrument in instruments
+        if instrument.get("exchange") == "NSE"
+        and instrument.get("segment") == "CASH"
+        and instrument.get("instrument_type") == "EQ"
+    }
+
     symbols = set()
     for instrument in instruments:
         if instrument.get("exchange") != "NSE":
@@ -15,7 +35,7 @@ def extract_nse_fno_symbols(instruments: Iterable[Dict[str, Any]]) -> List[str]:
             continue
 
         symbol = instrument.get("underlying_symbol")
-        if isinstance(symbol, str) and symbol.strip():
+        if isinstance(symbol, str) and symbol.strip() and symbol.strip() in equity_symbols:
             symbols.add(symbol.strip())
 
     return sorted(symbols)
