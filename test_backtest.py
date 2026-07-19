@@ -81,7 +81,7 @@ class TestSimulateDay:
              patch("backtest.validate_spot_chart", return_value=(spot_valid, None if spot_valid else "rejected", details if spot_valid else None)), \
              patch("backtest.confirm_option_trade", return_value=(confirmed, "CONFIRMED" if confirmed else "rejected", confirmed_option if confirmed else None)), \
              patch("backtest.make_trade_decision", return_value=decision), \
-             patch("backtest.get_next_weekly_expiry", return_value="2026-07-28"), \
+             patch("backtest.get_next_expiry", return_value="2026-07-28"), \
              patch("backtest.build_fno_contract_symbol", return_value="NSE-RELIANCE-28Jul26-1330-CE"), \
              patch("backtest.get_historical_exit_price", return_value=exit_result):
             return _simulate_day(client=object(), symbols=["RELIANCE"], config=CONFIG, day=date(2026, 7, 15))
@@ -142,7 +142,7 @@ class TestSimulateDay:
              patch("backtest.validate_spot_chart", return_value=(True, None, details)), \
              patch("backtest.confirm_option_trade", return_value=(True, "CONFIRMED", confirmed_option)), \
              patch("backtest.make_trade_decision", side_effect=capture), \
-             patch("backtest.get_next_weekly_expiry", return_value="2026-07-28"), \
+             patch("backtest.get_next_expiry", return_value="2026-07-28"), \
              patch("backtest.build_fno_contract_symbol", return_value="NSE-RELIANCE-28Jul26-1330-CE"), \
              patch("backtest.get_historical_exit_price", return_value=(25.0, False)):
             _simulate_day(client=object(), symbols=["RELIANCE"], config=CONFIG, day=date(2026, 7, 15))

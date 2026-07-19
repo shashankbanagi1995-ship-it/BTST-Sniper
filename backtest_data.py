@@ -17,10 +17,14 @@ Two problems the live pipeline never had to solve:
 
 Real historical bid/ask quotes do not exist anywhere in the API -- only
 OHLC, volume, and open interest. get_historical_option_snapshot sets both
-bidPrice and askPrice to the same historical close price rather than
-fabricating a spread; per the approved backtest design, the live spread gate
-is not meaningfully enforceable in backtest mode and callers should not rely
-on it (see backtest.py).
+bidPrice and askPrice to (a negligible epsilon around) the same historical
+close price rather than fabricating a real spread; per the approved
+backtest design, the live spread gate is not meaningfully enforceable in
+backtest mode and callers should not rely on it (see backtest.py). The tiny
+ask-over-bid epsilon exists only so option_confirmation.validate_spread's
+own strict "ask must be greater than bid" precondition doesn't reject every
+reconstructed strike outright -- a real bug found via a first backtest run
+that silently produced zero trades regardless of OI/volume.
 """
 
 from datetime import datetime, timedelta
@@ -129,7 +133,7 @@ def build_fno_contract_symbol(underlying: str, expiry: str, strike: float, optio
 
     Args:
         underlying: NSE F&O underlying symbol (e.g. 'RELIANCE').
-        expiry: expiry date 'YYYY-MM-DD' (the same value get_next_weekly_expiry
+        expiry: expiry date 'YYYY-MM-DD' (the same value get_next_expiry
             returns, not option_confirmation's separate 'DDMMMYYYY' display
             string).
         strike: strike price.
@@ -156,7 +160,7 @@ def get_historical_option_snapshot(
 
     Args:
         underlying: NSE F&O underlying symbol (e.g. 'RELIANCE').
-        expiry: expiry date 'YYYY-MM-DD', as returned by get_next_weekly_expiry.
+        expiry: expiry date 'YYYY-MM-DD', as returned by get_next_expiry.
         spot_price: the underlying's historical spot price on as_of_date
             (from the same spot-validation replay that already fetched it --
             never re-derived here).
@@ -167,9 +171,10 @@ def get_historical_option_snapshot(
         A dict shaped like get_option_chain's live response
         ({'underlying_ltp', 'strikes': {strike: {'CE': {...}, 'PE': {...}}}}),
         built from get_contracts + per-contract historical FNO candles, or
-        None if contracts/candles couldn't be resolved at all. Both
-        'bidPrice' and 'askPrice' are set to the same historical close --
-        see module docstring for why a real spread can't be reconstructed.
+        None if contracts/candles couldn't be resolved at all. 'bidPrice'
+        and 'askPrice' are both the same historical close, offset by a
+        negligible epsilon -- see module docstring for why a real spread
+        can't be reconstructed and why the epsilon exists at all.
     """
     try:
         contracts = client.get_contracts(
@@ -220,8 +225,15 @@ def get_historical_option_snapshot(
         strike_key = str(int(strike)) if float(strike).is_integer() else str(strike)
         strikes.setdefault(strike_key, {})[option_type] = {
             "strike": strike,
+            # validate_spread requires ask > bid strictly (a real live quote
+            # never has bid == ask); a literal close/close pair would fail
+            # that check before the spread *percentage* is ever considered,
+            # silently zeroing every backtest trade regardless of OI/volume.
+            # A negligible 0.01% synthetic gap keeps the spread gate a
+            # practical no-op (well under any real MAX_SPREAD_PERCENT)
+            # without fabricating a real spread number.
             "bidPrice": float(close),
-            "askPrice": float(close),
+            "askPrice": float(close) * 1.0001,
             "bidQuantity": 0,
             "askQuantity": 0,
             "openInterest": float(open_interest) if open_interest is not None else 0.0,

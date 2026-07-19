@@ -125,10 +125,32 @@ class TestGetHistoricalOptionSnapshot:
         assert result["underlying_ltp"] == 1330.0
         assert "1330" in result["strikes"]
         assert result["strikes"]["1330"]["CE"]["bidPrice"] == pytest.approx(20.5)
-        assert result["strikes"]["1330"]["CE"]["askPrice"] == pytest.approx(20.5)
+        assert result["strikes"]["1330"]["CE"]["askPrice"] == pytest.approx(20.5, rel=0.001)
+        assert result["strikes"]["1330"]["CE"]["askPrice"] > result["strikes"]["1330"]["CE"]["bidPrice"]
         assert result["strikes"]["1330"]["CE"]["openInterest"] == pytest.approx(12000)
         assert result["strikes"]["1330"]["PE"]["lastPrice"] == pytest.approx(18.5)
         assert "1800" not in result["strikes"]
+
+    def test_ask_is_strictly_greater_than_bid_so_validate_spread_never_rejects_it(self):
+        """Regression test: a literal bid==ask pair fails
+        option_confirmation.validate_spread's strict 'ask must be greater
+        than bid' precondition before the spread percentage is even
+        considered -- this silently zeroed every backtest trade regardless
+        of real OI/volume until this negligible epsilon was added.
+        """
+        from option_confirmation import validate_spread
+
+        contracts = ["NSE-RELIANCE-28Jul26-1330-CE"]
+        candles_by_symbol = {
+            "NSE-RELIANCE-28Jul26-1330-CE": [["2026-07-15T15:15:00", 20, 21, 19, 20.5, 5000, 12000]],
+        }
+        client = self._client_with_contracts(contracts, candles_by_symbol)
+        result = get_historical_option_snapshot(
+            client, "RELIANCE", "2026-07-28", spot_price=1330.0, as_of_date="2026-07-15", config=self.CONFIG
+        )
+        quote = result["strikes"]["1330"]["CE"]
+        is_valid, _ = validate_spread(quote["bidPrice"], quote["askPrice"], max_spread_pct=2.0)
+        assert is_valid
 
     def test_returns_none_when_no_contracts(self):
         client = Mock()

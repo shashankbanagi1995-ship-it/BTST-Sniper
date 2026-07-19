@@ -4,6 +4,7 @@ from datetime import datetime, timedelta
 import logging
 from typing import Any, Callable, Dict, List, Optional, Tuple, TypedDict
 
+from growwapi import GrowwAPI
 from hull_suite import calculate_hull_suite
 from supertrend import calculate_supertrend
 
@@ -45,10 +46,53 @@ def build_phase4_handoff(
     }
 
 
-def get_next_weekly_expiry(today: Optional[datetime] = None) -> str:
-    """Return the active/next Thursday expiry as YYYY-MM-DD."""
-    current = today or datetime.now()
-    return (current + timedelta(days=(3 - current.weekday()) % 7)).strftime("%Y-%m-%d")
+def get_next_expiry(
+    client: Any, exchange: str, underlying: str, as_of: Optional[datetime] = None
+) -> Optional[str]:
+    """Return the underlying's actual next listed expiry on/after as_of, as YYYY-MM-DD.
+
+    Looked up live via client.get_expiries. This replaces a previous
+    hardcoded "next Thursday" assumption that was verified live (2026-07-19)
+    to be simply wrong: NSE equity F&O expiries are not a fixed weekly
+    Thursday cycle -- e.g. RELIANCE's real 2026 expiries fall monthly, on
+    the last Tuesday of the month (2026-07-28, 2026-08-25, ...), not any
+    Thursday. The old function silently computed dates that matched no real
+    expiry at all, which meant Phase 4 could not have confirmed a real
+    individual-stock option on any live trading day either.
+
+    get_expiries returns every expiry for a whole year, including ones
+    already in the past relative to the real wall clock -- unlike
+    get_contracts, which only lists currently-tradeable (not-yet-expired)
+    contracts. That is what makes this usable for both live trading and
+    backtest replay of a past date: the year(s) covering as_of are fetched,
+    and every returned expiry earlier than as_of is discarded before picking
+    the earliest remaining one.
+
+    Returns None if no valid expiry could be found (the API call failed, or
+    nothing on/after as_of was returned) -- callers must treat this as a
+    hard rejection, not silently guess a date.
+    """
+    current = as_of or datetime.now()
+    target_date = current.date()
+    raw_expiries: List[str] = []
+    for year in (target_date.year, target_date.year + 1):
+        try:
+            response = client.get_expiries(exchange=exchange, underlying_symbol=underlying, year=year)
+        except Exception:
+            continue
+        expiries = response.get("expiries") if isinstance(response, dict) else None
+        if isinstance(expiries, list):
+            raw_expiries.extend(e for e in expiries if isinstance(e, str))
+
+    valid = []
+    for candidate in raw_expiries:
+        try:
+            parsed = datetime.strptime(candidate, "%Y-%m-%d").date()
+        except ValueError:
+            continue
+        if parsed >= target_date:
+            valid.append(candidate)
+    return min(valid) if valid else None
 
 
 def _as_positive_float(value: Any) -> Optional[float]:
@@ -83,9 +127,13 @@ def get_option_chain_for_symbol(
     client: Any, underlying: str, expiry_date: Optional[str] = None
 ) -> Optional[Dict]:
     """Fetch one option chain; callers handle the returned failure reason."""
+    resolved_expiry = expiry_date or get_next_expiry(client, GrowwAPI.EXCHANGE_NSE, underlying)
+    if resolved_expiry is None:
+        LOGGER.warning("No valid expiry found for %s", underlying)
+        return None
     try:
         return client.get_option_chain(
-            exchange="NSE", underlying=underlying, expiry_date=expiry_date or get_next_weekly_expiry()
+            exchange=GrowwAPI.EXCHANGE_NSE, underlying=underlying, expiry_date=resolved_expiry
         )
     except Exception as error:
         LOGGER.warning("Option-chain fetch failed for %s: %s", underlying, error)
@@ -191,8 +239,8 @@ def confirm_option_trade(
     Args:
         as_of: simulate "now" as this datetime instead of the wall clock --
             used by the backtesting engine to replay a past trading day, so
-            the weekly-expiry calculation and the result's timestamp reflect
-            the simulated day rather than the real one.
+            the expiry lookup and the result's timestamp reflect the
+            simulated day rather than the real one.
         chain_fetcher: override for how the option chain is obtained, called
             as chain_fetcher(client, symbol, expiry_date). Defaults to the
             live get_option_chain_for_symbol. The backtesting engine injects
@@ -215,7 +263,9 @@ def confirm_option_trade(
     if supertrend is None or level is None:
         return False, "Insufficient data for SuperTrend calculation", None
 
-    expiry = get_next_weekly_expiry(as_of)
+    expiry = get_next_expiry(client, GrowwAPI.EXCHANGE_NSE, symbol, as_of)
+    if expiry is None:
+        return False, f"No valid expiry found for {symbol}", None
     fetch_chain = chain_fetcher or get_option_chain_for_symbol
     chain = fetch_chain(client, symbol, expiry)
     valid_chain, chain_message = validate_option_chain(chain)

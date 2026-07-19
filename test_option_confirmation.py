@@ -7,6 +7,8 @@ strike selection, spread validation, and option confirmation.
 Test coverage: 25+ tests
 """
 
+from datetime import datetime, timedelta
+
 import pytest
 from typing import List
 from unittest.mock import Mock, patch
@@ -16,6 +18,7 @@ from supertrend import calculate_supertrend, calculate_atr, SuperTrendCalculator
 from option_confirmation import (
     build_phase4_handoff,
     format_confirmed_option,
+    get_next_expiry,
     select_near_itm_strikes,
     validate_option_chain,
     validate_spread,
@@ -386,6 +389,8 @@ class TestOptionConfirmationIntegration:
     def mock_client(self):
         """Create mock Groww API client."""
         client = Mock()
+        future_expiry = (datetime.now() + timedelta(days=14)).strftime("%Y-%m-%d")
+        client.get_expiries = Mock(return_value={"expiries": [future_expiry]})
         client.get_option_chain = Mock(return_value={
             "underlying_ltp": 2500.00,
             "strikes": {
@@ -480,6 +485,55 @@ class TestOptionConfirmationIntegration:
         assert not is_confirmed
         assert "Insufficient data" in msg
         assert option is None
+
+
+class TestGetNextExpiry:
+    """Regression coverage for the fixed expiry-lookup bug: NSE equity F&O
+    expiries are NOT a fixed weekly Thursday cycle (verified live,
+    2026-07-19 -- RELIANCE's real expiries fall monthly, on the last
+    Tuesday). get_next_expiry must look this up live via get_expiries and
+    never guess a date from weekday arithmetic.
+    """
+
+    def test_picks_earliest_expiry_on_or_after_as_of(self):
+        client = Mock()
+        client.get_expiries = Mock(return_value={"expiries": ["2026-06-30", "2026-07-28", "2026-08-25"]})
+        result = get_next_expiry(client, "NSE", "RELIANCE", as_of=datetime(2026, 7, 6))
+        assert result == "2026-07-28"
+
+    def test_discards_expiries_already_in_the_past(self):
+        """The core regression: a list mixing past and future dates must
+        never return one before as_of, even if it sorts first in the raw list.
+        """
+        client = Mock()
+        client.get_expiries = Mock(return_value={"expiries": ["2026-08-25", "2026-01-27", "2026-07-28"]})
+        result = get_next_expiry(client, "NSE", "RELIANCE", as_of=datetime(2026, 7, 15))
+        assert result == "2026-07-28"
+
+    def test_returns_none_when_nothing_matches(self):
+        client = Mock()
+        client.get_expiries = Mock(return_value={"expiries": ["2026-01-27"]})
+        result = get_next_expiry(client, "NSE", "RELIANCE", as_of=datetime(2026, 7, 15))
+        assert result is None
+
+    def test_returns_none_when_get_expiries_raises(self):
+        client = Mock()
+        client.get_expiries = Mock(side_effect=RuntimeError("boom"))
+        assert get_next_expiry(client, "NSE", "RELIANCE", as_of=datetime(2026, 7, 15)) is None
+
+    def test_rolls_over_into_next_year_when_needed(self):
+        client = Mock()
+
+        def side_effect(exchange, underlying_symbol, year):
+            if year == 2026:
+                return {"expiries": ["2026-11-24", "2026-12-29"]}
+            if year == 2027:
+                return {"expiries": ["2027-01-26"]}
+            return {"expiries": []}
+
+        client.get_expiries = Mock(side_effect=side_effect)
+        result = get_next_expiry(client, "NSE", "RELIANCE", as_of=datetime(2026, 12, 30))
+        assert result == "2027-01-26"
 
 
 class TestPhase4ProductionBoundaries:

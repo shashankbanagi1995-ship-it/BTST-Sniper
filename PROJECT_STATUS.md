@@ -12,7 +12,18 @@
 
 ## Current Phase
 
-**Phase 7 (Execution Engine, dry-run only) — built, not yet wired into `main.py`.** Phase 3 (Spot Qualification), Phase 4 (Option Confirmation), and Phase 5 (Trade Decision Engine) remain implemented and connected end-to-end in `main.py`. Phase 6 (Backtesting Engine) and Phase 7 (Execution Engine, dry-run only) are both implemented and unit-tested this session, but neither is called from `main.py` yet — they are invoked separately (`backtest.run_backtest(...)`, `execution.execute_entry(...)`/`run_pending_exits(...)`).
+**Phase 7 (Execution Engine, dry-run only) — built and wired into `main.py`.** Phase 3 (Spot Qualification), Phase 4 (Option Confirmation), Phase 5 (Trade Decision Engine), and Phase 7 (Execution Engine, dry-run only, as Step 6) are all implemented and connected end-to-end in `main.py`. Phase 6 (Backtesting Engine) is implemented and has now been **run for real** against live historical data (see Verification below) — it is invoked separately (`backtest.run_backtest(...)`), not from `main.py`, since replaying history isn't part of a live day's run.
+
+## Verification: First Real Backtest Run
+
+`backtest.py` was run against real Groww historical data: 37 liquid NSE F&O symbols, 2026-07-06 to 2026-07-17 (10 trading days). This surfaced and led to fixing **two real bugs** (see Critical Bugs below) before it produced a trustworthy result:
+
+- **15 trades taken, 6 wins / 8 losses (1 unresolved — no exit data available), 42.9% win rate, total P&L −₹7,876.26** over this specific window.
+- Every trade's quantity is consistent with the ₹20,000 fixed capital cap (e.g. 3,845 units of a ₹5.20 option ≈ ₹19,994), confirming the sizing logic is working correctly end-to-end against real premiums.
+
+**This is a pipeline-correctness verification, not a strategy performance verdict** — 10 days and 37 (out of ~210) symbols is far too small a sample to conclude anything about the strategy's real edge. It confirms the backtest engine now produces plausible, real trades with sane economics; it does not confirm or refute profitability. A larger, longer, full-universe run is still needed for that.
+
+Full report: `backtest_report.csv` (written by `write_backtest_report_csv`) and the console report from `format_backtest_report`.
 
 ## Overall Completion %
 
@@ -22,11 +33,11 @@
 | Phase 3 — Spot Qualification Engine | 100% implemented, live-verified through Step 1 | Full trading-day run still unverified end-to-end (see Blockers) |
 | Phase 4 — Option Confirmation Engine | 100% implemented **and wired into `main.py`** | Live-verified via mocked dry run; not yet exercised on a real trading day |
 | Phase 5 — Trade Decision Engine | 100% implemented **and wired into `main.py`** | Capital allocation and exit-window rules approved and specified in `PRD.md` |
-| Phase 6 — Backtesting Engine | 100% implemented, unit-tested | Not yet run against a real multi-week historical range |
-| Phase 7 — Execution Engine (dry-run) | 100% implemented, unit-tested | Dry-run only; not yet wired into `main.py`; live order placement (`DRY_RUN=False`) is a deliberate separate future decision |
+| Phase 6 — Backtesting Engine | 100% implemented, unit-tested, **run for real** (see Verification above) | Only reconstructs back to the start of the currently-listed expiry cycle (a real `get_contracts` limitation, see Blockers) |
+| Phase 7 — Execution Engine (dry-run) | 100% implemented, unit-tested, **wired into `main.py`** | Dry-run only; live order placement (`DRY_RUN=False`) is a deliberate separate future decision |
 | Risk management beyond capital allocation (stop-loss/target — N/A by design, portfolio exposure) | 0% (portfolio exposure only; SL/target is intentionally absent, not missing — see `PRD.md` §7) | Not designed, not specified |
 | Persistence / audit trail | ~15% | Backtest runs write a CSV report; `execution.PendingExitStore` persists minimal restart-survival state only — no queryable audit trail exists |
-| **Approximate overall (spot-to-order-log pipeline)** | **~90%** | The full decision + dry-run order-logging pipeline exists end-to-end; what remains is wiring Phase 6/7 into `main.py`, a real trading-day validation, and (separately, later) flipping live order placement on |
+| **Approximate overall (spot-to-order-log pipeline)** | **~92%** | The full decision + dry-run order-logging pipeline exists end-to-end and has produced a real, verified backtest result; what remains is a real live trading-day validation and (separately, later) flipping live order placement on |
 
 ## Completed Features
 
@@ -47,13 +58,21 @@
 ## Current Blockers
 
 1. **No full live end-to-end run has been observed on an actual trading day.** All verification to date has been either live-but-partial (auth/universe/sentiment-call-shape confirmed live) or full-pipeline-but-mocked (a complete dry run of Phase 3→4→5 with simulated Groww responses). The 2026-07-19 live check necessarily stopped at "no candles for today" because that date is a Sunday.
-2. **`backtest.py` has not yet been run against a real multi-week historical range** — it is unit-tested with mocked collaborators, but its output has not been sanity-checked against real market history by hand.
-3. **`execution.py` is not wired into `main.py`** — an approved `TradeDecision` from a live run today still just gets printed; it does not automatically produce a dry-run order log unless `execution.execute_entry` is called separately.
-4. **Legacy Phase 2 scanner's disposition is undecided** (keep as an explicit alternate mode vs. remove) — flagged, not resolved, since this is a product decision, not a cleanup call to make unilaterally.
+2. **`get_contracts` cannot enumerate an expiry that has already expired relative to the real wall clock** (verified live, 2026-07-19) — only `get_option_chain`'s live snapshot and `get_expiries`'s date list work for past-relative dates; contract enumeration does not. This means `backtest.py` can currently only fully reconstruct trades back to the start of the *currently-listed* expiry cycle; deeper historical ranges need a different reconstruction strategy (not yet built).
+3. **Legacy Phase 2 scanner's disposition is undecided** (keep as an explicit alternate mode vs. remove) — flagged, not resolved, since this is a product decision, not a cleanup call to make unilaterally.
+
+## Critical Bugs Found and Fixed This Session
+
+Both found the same way: running `backtest.py` for real and refusing to accept a "zero trades" result without understanding why.
+
+1. **Wrong expiry, live-path-affecting**: `option_confirmation.get_next_weekly_expiry()` computed a date that matched no real expiry, ever, for any individual-stock option — it hardcoded "next Thursday" via weekday arithmetic. Verified live: RELIANCE's real 2026 expiries fall monthly on the last **Tuesday** (e.g. `2026-07-28`), never a Thursday. **This bug was not backtest-only — it affects the already-live, already-wired-into-`main.py` Phase 4 path**, meaning Phase 4 has likely never been able to confirm a real individual-stock option on an actual trading day. Fixed by replacing the hardcoded date math with `get_next_expiry(client, exchange, underlying, as_of)`, a live lookup via `client.get_expiries`.
+2. **Self-inflicted backtest-only bug**: after fixing #1, the backtest still produced zero trades with no visible reason (Phase 4's later-stage rejections log at `INFO`, invisible at the default logging level). A targeted single-symbol/single-day diagnostic found it: `get_historical_option_snapshot` set `bidPrice == askPrice`, but `validate_spread` requires `ask > bid` strictly — every reconstructed strike failed that check before OI/volume/spread-percentage was ever considered, guaranteeing zero trades regardless of any real edge. Fixed with a negligible 0.01% synthetic ask-over-bid epsilon. Verified fixed: a previously-blocked `ULTRACEMCO CALL` (2026-07-15) now confirms for real, while a genuinely-misaligned `LT PUT` the same day still correctly rejects on indicator alignment — a real rule, not a bug.
+
+See [CHANGELOG.md](CHANGELOG.md) for full detail on both.
 
 ## Current Test Status
 
-**271 tests, 271 passing, 0 failing** (`python -m pytest -q`, ~30-50s). Up from 221 at the start of this session — 50 new tests added for the Backtesting Engine (`test_backtest_data.py`: 13, `test_backtest.py`: 18) and the Execution Engine (`test_execution.py`: 19).
+**277 tests, 277 passing, 0 failing** (`python -m pytest -q`, ~30-50s). Up from 221 at the start of this session — 50 new tests for the Backtesting Engine (`test_backtest_data.py`: 14, `test_backtest.py`: 18) and the Execution Engine (`test_execution.py`: 19), plus 6 regression tests from the two bug fixes above (`TestGetNextExpiry`: 5, plus 1 for the spread-epsilon fix).
 
 - `test_integration.py` remains gated by `@pytest.mark.integration` and auto-skips without credentials — but this repository's `.env` does contain valid credentials, so these tests do run against the live API on every full suite run. This is a known, accepted characteristic of this repo's local dev setup, not a bug.
 
@@ -72,17 +91,18 @@
 - `.gitignore` — added `pending_exits.json` (runtime state, not source)
 
 **Tests:**
-- `test_backtest_data.py`, `test_backtest.py`, `test_execution.py` — all new, 50 tests total
-- Full suite re-run after every change; 271/271 passing throughout, no regressions to the 221 pre-existing tests
+- `test_backtest_data.py`, `test_backtest.py`, `test_execution.py` — all new, 51 tests total (including the spread-epsilon regression test)
+- `TestGetNextExpiry` (5 tests) added to `test_option_confirmation.py` for the expiry-lookup fix
+- Full suite re-run after every change; 277/277 passing throughout, no regressions to the 221 pre-existing tests
 
 ## Next Planned Phase
 
-**Wire `backtest.py` into an actual multi-week run, and wire `execution.py` into `main.py` (dry-run logging as a new Step 6).** Then, separately: Phase 8 (Live Order Placement — an explicit, later decision to flip `DRY_RUN` off) and Phase 9 (Full Persistence — a queryable audit trail, beyond backtest CSVs and the minimal `PendingExitStore`). See [ROADMAP.md](ROADMAP.md).
+**A larger, longer, full-universe backtest run**, now that the pipeline is verified correct on a small sample, followed by Phase 8 (Live Order Placement — an explicit, later decision to flip `DRY_RUN` off) and Phase 9 (Full Persistence — a queryable audit trail, beyond backtest CSVs and the minimal `PendingExitStore`). See [ROADMAP.md](ROADMAP.md).
 
 ## Outstanding TODOs
 
-- Run `backtest.py` against a real historical date range and hand-verify a sample of individual trade records
-- Wire `execution.py` into `main.py` as a dry-run logging step after Phase 5
+- Run `backtest.py` against a longer date range and/or the full ~210-symbol universe for a statistically meaningful edge assessment (the 10-day/37-symbol run was a correctness check, not a performance verdict)
+- Solve the `get_contracts`-can't-enumerate-expired-expiries limitation if backtesting further back than the current expiry cycle is wanted
 - Live-verify the full pipeline end-to-end on an actual trading day
 - Decide the fate of the legacy Phase 2 scanner in `scanner.py` (keep as an alternate mode, or remove) — still undecided, still orphaned, still has the latent `LOOKBACK_DAYS = 1` incompatibility with Phase 2's own 55-candle minimum if ever re-invoked
 - Specify portfolio-level exposure limits, if wanted, beyond the per-trade/daily-pool capital caps already implemented
@@ -92,10 +112,11 @@
 ## Recently Completed Work (this session)
 
 1. **Built the Backtesting Engine** (`backtest.py`, `backtest_data.py`) after confirming live that Groww's historical-candle API supports real FNO option OHLCV + open interest back to 2020 — previously an open question.
-2. **Built the Execution Engine, dry-run only** (`execution.py`) — no order-placing code path is reachable without an explicit `DRY_RUN=False` override.
+2. **Built the Execution Engine, dry-run only** (`execution.py`) — no order-placing code path is reachable without an explicit `DRY_RUN=False` override — and wired it into `main.py` as Step 6.
 3. **Found and fixed a real gap**: the confirmed-option pipeline never captured Groww's actual exchange `trading_symbol`, only a synthesized display string that `place_order` would not recognize. Fixed by threading a new `broker_trading_symbol` field through `option_confirmation.py` → `trade_decision.py` → `execution.py`.
 4. **Added `as_of` replay support** to every Phase 3/4 function that previously hardcoded `datetime.now()`, and an injectable `chain_fetcher` to `confirm_option_trade` — both additive, backward-compatible changes with zero impact on existing live behavior or tests.
-5. **50 new tests added; full suite (271) stays green.**
+5. **Ran a real backtest and found two more real bugs before trusting the result**: the wrong-expiry bug (also affecting the live path) and the bid==ask spread-gate bug (backtest-only) — see Critical Bugs above. Fixed both, then got a genuine, verified 15-trade result.
+6. **56 new tests added; full suite (277) stays green.**
 
 ## Current Implementation Status (at a glance)
 
@@ -107,8 +128,8 @@
 | Phase 3 (spot qualification) | ✅ | | |
 | Phase 4 (option confirmation) | ✅ (wired) | | |
 | Phase 5 (trade decision: capital allocation + exit rule) | ✅ (wired) | | |
-| Phase 6 (backtesting engine) | ✅ (standalone, not wired into `main.py`) | | |
-| Phase 7 (execution engine, dry-run) | ✅ (standalone, not wired into `main.py`) | | |
+| Phase 6 (backtesting engine) | ✅ (run for real, standalone) | | |
+| Phase 7 (execution engine, dry-run) | ✅ (wired into `main.py`) | | |
 | Full live trading-day validation | | 🔶 | |
 | Live order placement (`DRY_RUN=False`) | | | 🔷 |
 | Portfolio-level exposure limits | | | 🔷 |

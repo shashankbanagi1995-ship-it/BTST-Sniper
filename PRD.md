@@ -98,7 +98,7 @@ A candidate must pass **all three** rules for its direction to be marked spot-qu
 
 Applied per spot-qualified candidate (`option_confirmation.py`):
 
-1. Fetch the option chain for the underlying at the **next weekly (Thursday) expiry**.
+1. Fetch the option chain for the underlying at its **actual next listed expiry**, looked up live via `get_expiries` (see §10 -- this replaced a fixed "next Thursday" assumption on 2026-07-19 after live verification showed it was simply wrong for individual-stock options).
 2. **Near-ITM strike selection**: candidate strikes must be in-the-money and within **2.0%** of spot price (CALL: strike below spot; PUT: strike above spot). Candidates are ranked by tightest bid/ask spread.
 3. **Liquidity/tradability gates**, all three required:
    - Bid/ask spread **< 2.0%**
@@ -157,7 +157,7 @@ Covered in full under Stage D (§5). To restate the acceptance bar precisely: a 
 - "Today" for all intraday calculations is a live NSE trading day; the system has not been exercised end-to-end against a live market session as of this document's last verification (2026-07-19 was a Sunday).
 - The trader performing the Stage B news check has access to information sources outside this system (results calendars, exchange announcement feeds, news wires) — the system does not fetch or display news itself.
 - "Confirmed" (Stage D) means *eligible to consider for entry*, not *guaranteed profitable* — this is a technical/liquidity filter, not a return forecast.
-- Weekly option expiry (Thursday) is assumed current for the underlying's exchange; this is not validated against an actual exchange calendar (holidays, expiry-day changes) anywhere in the code.
+- **Fixed 2026-07-19**: option expiry was previously assumed to be a fixed weekly Thursday cycle, hardcoded as date arithmetic with no live validation. Verified live that this was wrong: NSE equity F&O expiries are not weekly Thursdays (e.g. RELIANCE's real 2026 expiries fall monthly, on the last Tuesday). `option_confirmation.get_next_expiry` now looks up the underlying's actual next listed expiry live via `get_expiries` instead of guessing. Exchange-mandated expiry-day/cadence changes going forward are still not modeled beyond what `get_expiries` itself reports.
 
 ## 12. Backtesting and Execution Engine — Scope and Limitations
 

@@ -1,5 +1,6 @@
 """Production-module tests for the defined Phase 3 -> Phase 4 boundary."""
 
+from datetime import datetime, timedelta
 from unittest.mock import Mock
 
 from option_confirmation import build_phase4_handoff, confirm_option_trade
@@ -26,6 +27,7 @@ def test_production_phase4_confirms_a_valid_handoff():
     handoff = _uptrend_handoff()
     assert handoff is not None
     client = Mock()
+    client.get_expiries.return_value = {"expiries": [(datetime.now() + timedelta(days=14)).strftime("%Y-%m-%d")]}
     client.get_option_chain.return_value = {
         "underlying_ltp": 2500,
         "strikes": {

@@ -26,6 +26,16 @@ Two further, real data limitations (see backtest_data.py for detail):
   universe (as passed in by the caller), not a reconstruction of what the
   F&O universe actually was on each historical date. Index additions/
   removals over the backtest window are not modeled.
+- get_contracts (used to enumerate strike symbols for a past expiry) only
+  lists currently-tradeable, not-yet-expired contracts -- it does not
+  enumerate an expiry that has already passed relative to the real wall
+  clock. A simulated day whose real, correct expiry (from get_next_expiry)
+  has itself already expired by the time the backtest is *run* cannot have
+  its option chain reconstructed at all; every candidate for that day will
+  be rejected at the option-chain-validity gate. In practice this means a
+  backtest window is only fully reconstructable back to the start of the
+  currently-listed expiry cycle -- deeper historical ranges need a
+  different reconstruction strategy (not yet built; flagged, not solved).
 """
 
 from dataclasses import dataclass, field
@@ -35,9 +45,10 @@ from typing import Any, Dict, List, Optional
 from sentiment import get_nifty_sentiment
 from intraday_screening import get_top_gainers_losers
 from spot_validation import validate_spot_chart
-from option_confirmation import confirm_option_trade, get_next_weekly_expiry
+from option_confirmation import confirm_option_trade, get_next_expiry
 from trade_decision import InMemoryDecisionStore, make_trade_decision
 from backtest_data import build_fno_contract_symbol, get_historical_exit_price, get_historical_option_snapshot
+from growwapi import GrowwAPI
 
 SENTIMENT_SNAPSHOT_TIME = time(14, 55)
 SPOT_VALIDATION_SNAPSHOT_TIME = time(15, 20)
@@ -197,7 +208,9 @@ def _simulate_day(
         if not decision.eligible:
             continue
 
-        expiry_yyyy_mm_dd = get_next_weekly_expiry(spot_as_of)
+        expiry_yyyy_mm_dd = get_next_expiry(client, GrowwAPI.EXCHANGE_NSE, decision.symbol, spot_as_of)
+        if expiry_yyyy_mm_dd is None:
+            continue  # cannot resolve the expiry actually used for this decision
         option_type = "CE" if decision.trade_type == "CALL" else "PE"
         contract_symbol = build_fno_contract_symbol(
             decision.symbol, expiry_yyyy_mm_dd, decision.strike, option_type

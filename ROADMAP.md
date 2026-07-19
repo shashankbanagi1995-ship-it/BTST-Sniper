@@ -35,18 +35,19 @@ Sits between Phase 4 and the Execution Engine. Applies final trade eligibility (
 Replays Stages A, C, D and the Trade Decision Engine against real historical Groww data for a date range, then measures each approved `TradeDecision`'s actual outcome at its computed exit window. Built and run *before* the Execution Engine, deliberately — the strategy's real edge should be measured against history before any code path exists that can place a real order. **Status:** Done (`backtest.py`, `backtest_data.py`). See [PRD.md](PRD.md) §12 for the three documented limitations (Stage B news-gate skipped, no historical bid/ask so the spread gate isn't enforced, current-day universe used for all simulated days).
 
 ### Phase 7 — Execution Engine (dry-run only)
-Builds the exact broker order payload an approved `TradeDecision` requires and logs it — no code path calls Groww's `place_order` unless `CONFIG['DRY_RUN']` is explicitly set to `False`, a deliberate separate future decision not exercised in this build. Uses `PRODUCT_NRML` (never `MIS`, which would auto-square-off intraday and defeat the overnight-hold premise). `PendingExitStore` persists enough state per entry to survive a process restart between the entry day and the next morning's exit. **Status:** Done, dry-run only (`execution.py`). Not yet wired into `main.py`.
+Builds the exact broker order payload an approved `TradeDecision` requires and logs it — no code path calls Groww's `place_order` unless `CONFIG['DRY_RUN']` is explicitly set to `False`, a deliberate separate future decision not exercised in this build. Uses `PRODUCT_NRML` (never `MIS`, which would auto-square-off intraday and defeat the overnight-hold premise). `PendingExitStore` persists enough state per entry to survive a process restart between the entry day and the next morning's exit. **Status:** Done, dry-run only (`execution.py`), **wired into `main.py`** as Step 6.
 
 ## Current Phase
 
 **Post-Phase-7 state** (this session):
-- Backtesting Engine and dry-run Execution Engine both built and unit-tested (271/271 tests passing).
-- Found and fixed a real gap while building the Execution Engine: the confirmed-option pipeline never captured Groww's real exchange `trading_symbol`, only a synthesized display string — see [CHANGELOG.md](CHANGELOG.md).
+- Backtesting Engine and dry-run Execution Engine both built, unit-tested, and wired/run (277/277 tests passing).
+- **Ran a real 2-week/37-symbol backtest and found two real bugs before trusting the result**: (1) `get_next_weekly_expiry()` computed a date matching no real expiry, ever — also affecting the already-live Phase 4 path, since NSE equity F&O expiries are monthly on the last Tuesday, not weekly Thursdays; (2) a backtest-only bug where reconstructed strikes always had `bidPrice == askPrice`, failing `validate_spread`'s strict `ask > bid` check and silently zeroing every trade. Both fixed; the corrected backtest then produced a real, verified 15-trade result (42.9% win rate, −₹7,876 over this small sample — a pipeline-correctness check, not a performance verdict). See [PROJECT_STATUS.md](PROJECT_STATUS.md) and [CHANGELOG.md](CHANGELOG.md).
+- Found and fixed a related gap while building the Execution Engine: the confirmed-option pipeline never captured Groww's real exchange `trading_symbol`, only a synthesized display string.
 - `sentiment.py`, `intraday_screening.py`, `spot_validation.py`, `option_confirmation.py` all gained an optional, backward-compatible `as_of` parameter so their logic can replay a past date for backtesting.
 
 **Remaining before this phase closes:**
-- Run `backtest.py` against a real multi-week historical range and sanity-check individual trade records by hand.
-- Wire `execution.py` into `main.py` as Step 6 (dry-run logging only) so every approved `TradeDecision` from a live run produces a dry-run order log, not just a printed decision.
+- A larger, longer, full-universe backtest run, now that the pipeline is verified correct on a small sample.
+- Solve the `get_contracts`-can't-enumerate-expired-expiries limitation if deeper historical backtesting is wanted.
 - A full live end-to-end run on an actual trading day (still pending — no verification to date has been full-pipeline-live on a real trading session).
 - The credential-rotation recommendation from the earlier hygiene pass.
 
