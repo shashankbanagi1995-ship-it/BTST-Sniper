@@ -1,5 +1,6 @@
 """BTST Sniper entry point - Phase 3 (Spot Qualification) + Phase 4 (Option
-Confirmation) + Phase 5 (Trade Decision Engine)."""
+Confirmation) + Phase 5 (Trade Decision Engine) + Phase 7 (Execution Engine,
+dry-run only)."""
 
 from datetime import datetime
 
@@ -11,6 +12,7 @@ from intraday_screening import get_top_gainers_losers, format_gainers_losers_out
 from spot_validation import validate_spot_chart, format_spot_validation_result
 from option_confirmation import confirm_option_trade, format_confirmed_option
 from trade_decision import InMemoryDecisionStore, format_trade_decision, make_trade_decision
+from execution import PendingExitStore, execute_entry
 
 
 def _confirm_candidate(client, candidate: dict, trade_type: str, config: dict) -> list:
@@ -61,8 +63,12 @@ def main() -> int:
        capital allocation, producing a standardized TradeDecision (with its
        mandatory next-day 09:15-09:20 time-based exit window) for every
        confirmed option
-    7. Output: Approved trade decisions, if any -- ready for a future
-       Execution Engine (not yet implemented; no orders are placed here)
+    7. Execution (dry-run only): build and log the exact broker order each
+       approved TradeDecision requires, and record it in PendingExitStore so
+       a scheduled run of execution.run_pending_exits() can find it at its
+       exit window the next trading day. No real order is placed unless
+       CONFIG['DRY_RUN'] is explicitly set to False -- a deliberate,
+       separate decision, not made by this function.
     """
     try:
         # Phase 3.1: Connect to Groww
@@ -235,7 +241,36 @@ def main() -> int:
         print("=" * 60)
         print(f"APPROVED TRADE DECISIONS: {len(approved)}")
         print("=" * 60)
-        print("(No orders placed -- awaiting a future Execution Engine)")
+
+        # Phase 7: Execution Engine (dry-run only)
+        dry_run = CONFIG.get('DRY_RUN', True)
+        print()
+        print("=" * 60)
+        print(f"STEP 6: EXECUTION ENGINE (Phase 7, {'DRY RUN' if dry_run else 'LIVE'})")
+        print("=" * 60)
+        print()
+
+        if dry_run:
+            print("DRY_RUN is True -- no real order will be placed. Every line below")
+            print("is a log of the order that *would* be sent to Groww.")
+            print()
+
+        pending_store = PendingExitStore(CONFIG.get('PENDING_EXIT_STORE_PATH', 'pending_exits.json'))
+        entries_logged = 0
+
+        for decision in approved:
+            try:
+                execute_entry(client, decision, CONFIG)
+                pending_store.add(decision)
+                entries_logged += 1
+            except ValueError as error:
+                print(f"  ✗ {decision.symbol:<10} {decision.trade_type:>4} entry order not built - {error}")
+
+        print()
+        print(f"Entries logged: {entries_logged}")
+        if dry_run:
+            print("Run execution.run_pending_exits(client, CONFIG) the next trading")
+            print("morning to log each entry's mandatory 09:15-09:20 exit.")
 
         return 0
     
