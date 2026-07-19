@@ -14,22 +14,26 @@ from indicators import (
 def get_previous_day_high_low(
     client: Any,
     symbol: str,
+    as_of: Optional[datetime] = None,
 ) -> Optional[Tuple[float, float]]:
     """
     Fetch previous trading day's high and low for a symbol.
-    
+
     BTST Strategy:
         - CALL entry: Current price > Previous Day High
         - PUT entry: Current price < Previous Day Low
-    
+
     Args:
         client: GrowwAPI client instance
         symbol: NSE F&O underlying symbol (e.g., 'RELIANCE')
-    
+        as_of: simulate "now" as this datetime instead of the wall clock --
+            used by the backtesting engine to replay a past trading day.
+            Defaults to datetime.now() for live use.
+
     Returns:
         Tuple: (prev_day_high, prev_day_low)
         or None if fetch fails
-    
+
     Process:
         1. Calculate yesterday's date
         2. Fetch yesterday's daily OHLCV candle
@@ -37,9 +41,9 @@ def get_previous_day_high_low(
     """
     try:
         groww_symbol = f'NSE-{symbol}'
-        
+
         # Get yesterday's date
-        now = datetime.now()
+        now = as_of or datetime.now()
         yesterday = now - timedelta(days=1)
         yesterday_str = yesterday.strftime('%Y-%m-%d')
         
@@ -79,19 +83,23 @@ def get_previous_day_high_low(
 def get_intraday_rsi_and_wicks(
     client: Any,
     symbol: str,
+    as_of: Optional[datetime] = None,
 ) -> Optional[Dict[str, Any]]:
     """
     Fetch 5-minute candles and calculate RSI and wick properties.
-    
+
     BTST Strategy (3:20 PM):
         - Calculate RSI on 5-minute closes (14-period)
         - Validate RSI: 50-75 for CALLS, 25-45 for PUTS
         - Reject candles with long wicks (>30% by default)
-    
+
     Args:
         client: GrowwAPI client instance
         symbol: NSE F&O underlying symbol (e.g., 'RELIANCE')
-    
+        as_of: simulate "now" as this datetime instead of the wall clock --
+            used by the backtesting engine to replay a past trading day.
+            Defaults to datetime.now() for live use.
+
     Returns:
         Dict with keys:
           - current_price: Latest 5-min close
@@ -102,9 +110,9 @@ def get_intraday_rsi_and_wicks(
     """
     try:
         groww_symbol = f'NSE-{symbol}'
-        
+
         # Get today's time range
-        now = datetime.now()
+        now = as_of or datetime.now()
         today_open_time = now.replace(hour=9, minute=15, second=0, microsecond=0)
         current_time = now.strftime('%Y-%m-%d %H:%M:%S')
         start_time = today_open_time.strftime('%Y-%m-%d %H:%M:%S')
@@ -183,6 +191,7 @@ def validate_spot_chart(
     symbol: str,
     trade_type: str,
     config: Dict[str, Any],
+    as_of: Optional[datetime] = None,
 ) -> Tuple[bool, Optional[str], Optional[Dict[str, Any]]]:
     """
     Validate spot chart against BTST strategy rules.
@@ -197,6 +206,9 @@ def validate_spot_chart(
         symbol: NSE F&O underlying symbol
         trade_type: "CALL" or "PUT"
         config: CONFIG dict with RSI ranges and wick threshold
+        as_of: simulate "now" as this datetime instead of the wall clock --
+            used by the backtesting engine to replay a past trading day.
+            Defaults to datetime.now() for live use.
 
     Returns:
         Tuple: (is_valid, reason, details)
@@ -213,14 +225,14 @@ def validate_spot_chart(
         5. Check for long wicks
     """
     # Get previous day's high/low
-    prev_high_low = get_previous_day_high_low(client, symbol)
+    prev_high_low = get_previous_day_high_low(client, symbol, as_of=as_of)
     if not prev_high_low:
         return False, f"Failed to fetch previous day high/low for {symbol}", None
 
     prev_day_high, prev_day_low = prev_high_low
 
     # Get intraday data
-    intraday_data = get_intraday_rsi_and_wicks(client, symbol)
+    intraday_data = get_intraday_rsi_and_wicks(client, symbol, as_of=as_of)
     if not intraday_data:
         return False, f"Failed to fetch 5-minute data for {symbol}", None
 

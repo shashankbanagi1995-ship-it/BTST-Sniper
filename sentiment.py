@@ -10,26 +10,30 @@ def get_nifty_sentiment(
     client: Any,
     bullish_threshold: float = 0.30,
     bearish_threshold: float = -0.30,
+    as_of: Optional[datetime] = None,
 ) -> str:
     """
     Determine market sentiment based on Nifty50 intraday % change.
-    
+
     BTST Strategy (2:55 PM):
       - Nifty % change >= +0.30% → BULLISH
       - Nifty % change <= -0.30% → BEARISH
       - Otherwise → NEUTRAL
-    
+
     Args:
         client: GrowwAPI client instance
         bullish_threshold: % change threshold for bullish (default +0.30%)
         bearish_threshold: % change threshold for bearish (default -0.30%)
-    
+        as_of: simulate "now" as this datetime instead of the wall clock --
+            used by the backtesting engine to replay a past trading day.
+            Defaults to datetime.now() for live use.
+
     Returns:
         "BULLISH", "BEARISH", or "NEUTRAL"
-    
+
     Raises:
         Exception: If Groww API call fails or data is malformed
-    
+
     Process:
         1. Fetch today's Nifty50 5-minute candles (09:15 AM to current)
         2. Extract opening price from first candle
@@ -39,7 +43,7 @@ def get_nifty_sentiment(
     """
     try:
         # Get today's date range
-        now = datetime.now()
+        now = as_of or datetime.now()
         today_open_time = now.replace(hour=9, minute=15, second=0, microsecond=0)
         current_time = now.strftime('%Y-%m-%d %H:%M:%S')
         start_time = today_open_time.strftime('%Y-%m-%d %H:%M:%S')

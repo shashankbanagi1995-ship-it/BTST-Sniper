@@ -50,7 +50,7 @@ Before making any change, read in this order — stop early if the task is narro
 ## 6. When to ask questions
 
 Ask before proceeding when:
-- A fix would require changing a **strategy rule** (any threshold, period, or indicator in [PRD.md](PRD.md) §5) — this requires explicit product-owner approval per [PRD.md](PRD.md) §11, not just correctness review.
+- A fix would require changing a **strategy rule** (any threshold, period, or indicator in [PRD.md](PRD.md) §5) — this requires explicit product-owner approval per [PRD.md](PRD.md) §13, not just correctness review.
 - You discover a bug or gap outside the current task's blast radius — report it, propose a fix, and wait, rather than expanding scope unilaterally (this document set exists partly because prior sessions accumulated a lot of unrequested exploratory scripts and status documents alongside requested work).
 - The legacy Phase 2 scanner's disposition comes up (keep as an alternate mode vs. remove) — this is a product decision, not a cleanup call an agent should make alone.
 - You're about to run something against the **live** Groww API and are unsure whether that's welcome in the current context (e.g., a CI run, a shared credential) — confirm first; a local session with the user's own `.env` present is generally fine for verification, per this session's practice.
@@ -62,7 +62,7 @@ Don't ask when the answer is already unambiguous from [PROJECT_STATUS.md](PROJEC
 
 - **Credentials** (`.env` contents) — never read them out, log them, or transmit them anywhere.
 - **The manual news-verification gate** in `main.py` (the `input()` prompt) — this is a deliberate strategy checkpoint, not a UX rough edge to smooth over.
-- **Strategy thresholds and indicator choices** in `scanner.py`'s `CONFIG` and in `PRD.md` §5 — without the approval process in `PRD.md` §11.
+- **Strategy thresholds and indicator choices** in `scanner.py`'s `CONFIG` and in `PRD.md` §5 — without the approval process in `PRD.md` §13.
 - **Regression-guard test assertions** on exact API call arguments (the `*_correct_symbol_and_interval` tests) — don't loosen these to make a test pass; if the Groww API contract genuinely changed, re-verify live and update deliberately.
 - **This documentation set's provenance framing** — in particular, [PRD.md](PRD.md)'s note that its strategy description is reconstructed from this repository's code, not transcribed from an external authoritative document. Don't strengthen that claim to sound more authoritative than it is.
 - **Git history** — no rewriting, force-pushing, or amending without explicit scoped approval (see §5).
@@ -72,7 +72,7 @@ Don't ask when the answer is already unambiguous from [PROJECT_STATUS.md](PROJEC
 Every change to code that implements a rule in [PRD.md](PRD.md) §5 (Complete Strategy Rules) must:
 
 1. **Trace back to a specific PRD rule.** If you can't point to which rule a code change implements or fixes, stop and check whether it's actually a strategy change in disguise (see §6).
-2. **Not introduce a new indicator or signal** without the explicit approval process in [PRD.md](PRD.md) §11. This includes seemingly-helpful additions (a volume filter, a volatility filter, a sentiment score) — if it affects entry/exit/confirmation decisions and isn't already in §5, it needs sign-off first.
+2. **Not introduce a new indicator or signal** without the explicit approval process in [PRD.md](PRD.md) §13. This includes seemingly-helpful additions (a volume filter, a volatility filter, a sentiment score) — if it affects entry/exit/confirmation decisions and isn't already in §5, it needs sign-off first.
 3. **Preserve the "all rules must pass" semantics.** No stage in the current strategy uses partial credit or weighted scoring; a change that introduces a scoring threshold instead of a hard pass/fail gate is a strategy change, not a refactor.
 4. **Keep Phase boundaries intact** unless the task is explicitly about restructuring them (e.g., the planned Phase 4 wiring in [ROADMAP.md](ROADMAP.md)). Don't, for example, fold `spot_validation.py`'s logic into `intraday_screening.py` "for simplicity" — the phase separation mirrors the strategy's own time-boxed stages (§5 of [PRD.md](PRD.md)) and existing tests assume it.
 5. **Update [PRD.md](PRD.md) in the same change** if the task is an approved strategy change — don't let code and PRD drift apart. If you update PRD.md, also check whether [ARCHITECTURE.md](ARCHITECTURE.md), [PROJECT_STATUS.md](PROJECT_STATUS.md), and [CHANGELOG.md](CHANGELOG.md) need corresponding updates, and flag that to the user rather than silently editing all of them.

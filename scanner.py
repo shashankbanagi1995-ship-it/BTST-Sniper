@@ -39,6 +39,13 @@ CONFIG = {
     # Phase 5: Trade Decision Engine (Capital Allocation) - approved 2026-07-19
     'MAX_CAPITAL_PER_TRADE': 20_000,      # Fixed max option-premium value per trade (INR)
     'TOTAL_CAPITAL': None,                # Optional shared daily pool; None = unlimited
+
+    # Phase 7: Execution Engine (dry-run only) - added 2026-07-19
+    'DRY_RUN': True,                      # Must stay True until a separate, explicit decision to go live
+    'ORDER_TYPE': GrowwAPI.ORDER_TYPE_MARKET,
+    'ORDER_PRODUCT': GrowwAPI.PRODUCT_NRML,  # NRML, never MIS -- MIS would auto-square-off same day
+    'ORDER_VALIDITY': GrowwAPI.VALIDITY_DAY,
+    'PENDING_EXIT_STORE_PATH': 'pending_exits.json',
 }
 
 LOOKBACK_DAYS = 1  # Phase 3: Only today's data for intraday screening

@@ -31,7 +31,7 @@ The full, exact rule set is in [PRD.md](PRD.md) §5–8. Nothing beyond this pip
 
 ## Configuration
 
-All tunable parameters live in the `CONFIG` dict in [scanner.py](scanner.py), grouped by which phase uses them (sentiment thresholds, RSI/wick ranges, Hull Suite/SuperTrend periods, option liquidity gates, capital allocation). See [ARCHITECTURE.md](ARCHITECTURE.md) §6 for the full reference table. Changing a threshold is a strategy decision, not a routine config tweak — see [PRD.md](PRD.md) §11 before doing so.
+All tunable parameters live in the `CONFIG` dict in [scanner.py](scanner.py), grouped by which phase uses them (sentiment thresholds, RSI/wick ranges, Hull Suite/SuperTrend periods, option liquidity gates, capital allocation). See [ARCHITECTURE.md](ARCHITECTURE.md) §6 for the full reference table. Changing a threshold is a strategy decision, not a routine config tweak — see [PRD.md](PRD.md) §13 before doing so.
 
 ## Running
 

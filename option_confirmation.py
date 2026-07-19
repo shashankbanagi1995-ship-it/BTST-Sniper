@@ -2,7 +2,7 @@
 
 from datetime import datetime, timedelta
 import logging
-from typing import Any, Dict, List, Optional, Tuple, TypedDict
+from typing import Any, Callable, Dict, List, Optional, Tuple, TypedDict
 
 from hull_suite import calculate_hull_suite
 from supertrend import calculate_supertrend
@@ -151,6 +151,12 @@ def select_near_itm_strikes(
             "ltp": _as_positive_float(quote.get("lastPrice")) or 0.0,
             "spread_pct": (ask - bid) / bid * 100,
             "distance_pct": distance,
+            # Groww's real exchange trading symbol (e.g. 'RELIANCE26JUL1330CE'),
+            # distinct from this module's own synthesized display string below
+            # (option_symbol, e.g. 'RELIANCE-28JUL2026-1330CE'). Only this field
+            # is valid to pass as place_order's trading_symbol -- see
+            # execution.py, which never uses option_symbol for that purpose.
+            "trading_symbol": quote.get("trading_symbol"),
         })
     return sorted(candidates, key=lambda candidate: candidate["spread_pct"])
 
@@ -177,8 +183,24 @@ def confirm_option_trade(
     highs_5min: List[float],
     lows_5min: List[float],
     config: Dict,
+    as_of: Optional[datetime] = None,
+    chain_fetcher: Optional[Callable[[Any, str, str], Optional[Dict]]] = None,
 ) -> Tuple[bool, str, Optional[Dict]]:
-    """Execute only the Phase 4 BTST confirmation rules for one handoff payload."""
+    """Execute only the Phase 4 BTST confirmation rules for one handoff payload.
+
+    Args:
+        as_of: simulate "now" as this datetime instead of the wall clock --
+            used by the backtesting engine to replay a past trading day, so
+            the weekly-expiry calculation and the result's timestamp reflect
+            the simulated day rather than the real one.
+        chain_fetcher: override for how the option chain is obtained, called
+            as chain_fetcher(client, symbol, expiry_date). Defaults to the
+            live get_option_chain_for_symbol. The backtesting engine injects
+            a historical reconstruction (backtest_data.get_historical_option_snapshot)
+            here instead -- this is the only seam needed to replay this
+            function against a past date, since get_option_chain itself has
+            no historical mode.
+    """
     handoff = build_phase4_handoff(symbol, trade_type, spot_price, closes_5min, highs_5min, lows_5min)
     if handoff is None:
         return False, "Invalid Phase 3 to Phase 4 handoff payload", None
@@ -193,7 +215,9 @@ def confirm_option_trade(
     if supertrend is None or level is None:
         return False, "Insufficient data for SuperTrend calculation", None
 
-    chain = get_option_chain_for_symbol(client, symbol)
+    expiry = get_next_weekly_expiry(as_of)
+    fetch_chain = chain_fetcher or get_option_chain_for_symbol
+    chain = fetch_chain(client, symbol, expiry)
     valid_chain, chain_message = validate_option_chain(chain)
     if not valid_chain:
         LOGGER.warning("Phase 4 rejected %s %s: %s", symbol, trade_type, chain_message)
@@ -213,15 +237,15 @@ def confirm_option_trade(
         if not indicator_valid:
             LOGGER.info("Phase 4 rejected %s %s: %s", symbol, trade_type, message)
             return False, message, None
-        expiry = get_next_weekly_expiry()
         expiry_display = datetime.strptime(expiry, "%Y-%m-%d").strftime("%d%b%Y").upper()
         return True, "CONFIRMED", {
             "symbol": symbol, "trade_type": trade_type, "strike": strike["strike"],
             "option_symbol": f"{symbol}-{expiry_display}-{int(strike['strike'])}{strike['type']}",
+            "broker_trading_symbol": strike.get("trading_symbol"),
             "bid": strike["bid"], "ask": strike["ask"], "spread_pct": strike["spread_pct"],
             "hull_suite": hull, "supertrend_level": level, "spot_price": chain_spot,
             "oi": strike["oi"], "volume": strike["volume"], "expiry": expiry_display,
-            "timestamp": datetime.now().isoformat(),
+            "timestamp": (as_of or datetime.now()).isoformat(),
         }
     message = f"No {trade_type} strikes pass spread, OI, and volume validation"
     LOGGER.info("Phase 4 rejected %s %s: %s", symbol, trade_type, message)

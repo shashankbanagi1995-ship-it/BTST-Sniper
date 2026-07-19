@@ -77,6 +77,7 @@ class TradeDecision:
     exit_window_start: Optional[str] = None
     exit_window_end: Optional[str] = None
     exit_deadline: Optional[str] = None
+    broker_trading_symbol: Optional[str] = None
 
 
 class CapitalAllocator(ABC):
@@ -217,9 +218,12 @@ def make_trade_decision(
     Args:
         confirmed_option: the dict shape produced by
             option_confirmation.confirm_option_trade on success --
-            {symbol, trade_type, strike, option_symbol, bid, ask, spread_pct,
-             hull_suite, supertrend_level, spot_price, oi, volume, expiry,
-             timestamp}.
+            {symbol, trade_type, strike, option_symbol, broker_trading_symbol,
+             bid, ask, spread_pct, hull_suite, supertrend_level, spot_price,
+             oi, volume, expiry, timestamp}. broker_trading_symbol is
+             Groww's real exchange trading symbol (e.g. 'RELIANCE26JUL1330CE')
+             -- option_symbol is a synthesized display string only, never
+             valid as an order's trading_symbol (see execution.py).
         config: CONFIG dict; reads MAX_CAPITAL_PER_TRADE (default 20,000).
         decision_store: shared state for duplicate-trade and pool tracking.
         allocator: override the default FixedAmountAllocator (e.g. for tests
@@ -295,6 +299,7 @@ def make_trade_decision(
         exit_window_start=exit_window_start,
         exit_window_end=exit_window_end,
         exit_deadline=exit_deadline,
+        broker_trading_symbol=confirmed_option.get("broker_trading_symbol"),
     )
     decision_store.record(decision)
     return decision

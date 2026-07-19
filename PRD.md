@@ -36,11 +36,13 @@ The system is a **decision-support tool**, not an autonomous trading system. It 
 | FR-9 | Reject option strikes on spread, open interest, or volume grounds | **Implemented, not wired into the live run** |
 | FR-10 | Confirm directional alignment using Hull Suite and SuperTrend on the underlying's intraday price before finalizing an option confirmation | **Implemented, not wired into the live run** |
 | FR-11 | Output a final confirmed-trade record (symbol, option, strike, spread, OI, volume, indicator levels, timestamp) | **Implemented as a function (`option_confirmation.format_confirmed_option`), not reachable from the live run** |
-| FR-12 | Order placement / execution | **Not implemented** |
+| FR-12 | Order placement / execution | **Implemented as dry-run only** (`execution.py`, Phase 7) — builds and logs the exact order payload; no code path calls `place_order` unless `DRY_RUN` is explicitly set to `False`, a deliberate separate future decision |
 | FR-13 | Capital allocation / position sizing (fixed amount per trade, optional shared daily pool) | **Implemented** (`trade_decision.py`, Phase 5) — see §8 |
 | FR-14 | Exit rule: mandatory time-based exit 09:15–09:18 (max 09:20) next trading day, unconditional on P&L, no price-based SL/target | **Implemented as a computed deadline** (`trade_decision.py`, Phase 5) — see §7. Actual exit *execution* at that time is not implemented (Phase 7) |
-| FR-15 | Persistence of scan history / confirmed trades for audit or backtest | **Not implemented** |
-| FR-16 | Trade Decision Engine: accept spot-qualified + option-confirmed candidates, apply final eligibility (duplicate-trade prevention + capital allocation), produce a standardized `TradeDecision` | **Implemented, not wired into `main.py`** (`trade_decision.py`, Phase 5) |
+| FR-15 | Persistence of scan history / confirmed trades for audit or backtest | **Partially implemented** — a backtest run's trades are written to a CSV report (`backtest.write_backtest_report_csv`); no live-run audit database exists (still a future item, see [ROADMAP.md](ROADMAP.md)) |
+| FR-16 | Trade Decision Engine: accept spot-qualified + option-confirmed candidates, apply final eligibility (duplicate-trade prevention + capital allocation), produce a standardized `TradeDecision` | **Implemented and wired into `main.py`** (`trade_decision.py`, Phase 5) |
+| FR-17 | Backtesting Engine: replay Stages A, C, D and the Trade Decision Engine against real historical data for a date range, measuring each approved decision's actual outcome at its exit window | **Implemented** (`backtest.py`, `backtest_data.py`, Phase 6) — see §12 for scope and limitations |
+| FR-18 | Execution Engine: build and log the exact broker order an approved `TradeDecision` requires | **Implemented, dry-run only** (`execution.py`, Phase 7) — see §12 |
 
 ## 4. Non-Functional Requirements
 
@@ -125,7 +127,7 @@ The system determines **eligibility to enter**, not the entry order itself. No c
 
 Consequences of this rule, made explicit so no one is tempted to add one later without approval:
 
-- **There is no price-based stop-loss and no price-based target in this strategy.** Do not add either without going through §11 — a price-based SL/target would directly contradict this rule, not merely supplement it.
+- **There is no price-based stop-loss and no price-based target in this strategy.** Do not add either without going through §13 — a price-based SL/target would directly contradict this rule, not merely supplement it.
 - **The exit is unconditional on P&L.** A position showing a loss at 9:15 AM the next day is exited anyway, exactly like one showing a profit. No discretion, no "wait and see."
 - **The window is 09:15–09:18, hard deadline 09:20**, on the next *trading* day after entry.
 
@@ -157,7 +159,19 @@ Covered in full under Stage D (§5). To restate the acceptance bar precisely: a 
 - "Confirmed" (Stage D) means *eligible to consider for entry*, not *guaranteed profitable* — this is a technical/liquidity filter, not a return forecast.
 - Weekly option expiry (Thursday) is assumed current for the underlying's exchange; this is not validated against an actual exchange calendar (holidays, expiry-day changes) anywhere in the code.
 
-## 11. Change Control — No Additional Indicators Without Approval
+## 12. Backtesting and Execution Engine — Scope and Limitations
+
+**Approved and implemented (2026-07-19, Phase 6 — Backtesting Engine; Phase 7 — Execution Engine, dry-run only).** Both were built to validate the strategy against real history before any code path could place a real order — see [ROADMAP.md](ROADMAP.md) for the sequencing decision.
+
+**Backtesting (`backtest.py`, `backtest_data.py`) replays Stages A, C, D and the Trade Decision Engine (§7, §8) against real historical Groww data.** Three limitations are load-bearing enough to restate here, not just in code comments:
+
+1. **Stage B (the manual news-verification gate, §6) is skipped entirely in every backtest run.** It is fundamentally unautomatable — no historical data feed substitutes for a human judgment call about results/AGMs/news made in the moment. A backtest result answers "would the technical rules alone have signaled this trade," not "would a trader have also approved it." Every backtest report states this explicitly.
+2. **The Stage D bid/ask spread gate (§5, §9) is not enforced in backtest mode.** Real historical bid/ask quotes do not exist anywhere in the Groww API — only OHLC, volume, and open interest. Backtesting still enforces the real OI and volume liquidity gates with genuine historical data; only the spread check is skipped, by approved decision, rather than fabricating a plausible-looking number.
+3. **The NSE F&O underlying universe used for every simulated day is the current universe** (as passed in by the caller), not a reconstruction of what the F&O universe actually was on each historical date. Index additions/removals over a backtest window are not modeled.
+
+**Execution (`execution.py`) is dry-run only.** It builds the exact order payload an approved `TradeDecision` requires (product `NRML`, never `MIS` — MIS would auto-square-off intraday and silently defeat the overnight-hold premise) and logs it. No code path calls Groww's `place_order` unless `CONFIG['DRY_RUN']` is explicitly set to `False` — that is a deliberate, separate future decision, not part of this build, and has not been exercised against a real account. Orders are built from `TradeDecision.broker_trading_symbol` (Groww's real exchange trading symbol), never from the display-only `option_symbol` string — a decision missing this field is refused, not guessed at.
+
+## 13. Change Control — No Additional Indicators Without Approval
 
 **This strategy uses exactly the indicators and thresholds listed in §5: SMA(20/50) [legacy], ATR [legacy + SuperTrend], RSI(14), candle wick %, Nifty % change, Hull Suite MA(32), and SuperTrend(10, 3.0).**
 

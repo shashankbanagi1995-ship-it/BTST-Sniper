@@ -4,7 +4,27 @@ All notable changes to this project are recorded here. Format loosely follows [K
 
 ---
 
-## [Unreleased] — 2026-07-19 (repository hygiene + universe filter)
+## [Unreleased] — 2026-07-19 (Phase 6: Backtesting Engine + Phase 7: Execution Engine, dry-run only)
+
+### Added
+- **Phase 6 — Backtesting Engine** (`backtest.py`, `backtest_data.py`): replays the exact same Phase 3/4/5 rule logic (sentiment, screening, spot validation, option confirmation, Trade Decision Engine) against real historical Groww data for a range of past trading days, then measures each approved `TradeDecision`'s actual outcome at its computed exit window.
+  - Confirmed live (2026-07-19) that `get_historical_candles` returns real historical OHLCV **and open interest** for FNO option contracts (not just equities), back to 2020, with documented per-request duration caps (30/90/180 days by interval) — `fetch_historical_candles_chunked` auto-chunks around these.
+  - `get_historical_option_snapshot` reconstructs an option-chain-shaped snapshot for a past date via `get_contracts` + per-contract historical FNO candles, since `get_option_chain` itself has no historical mode. Real historical bid/ask does not exist anywhere in the API — both `bidPrice`/`askPrice` are set to the historical close, and **the live spread gate is not enforced in backtest mode** (approved decision); only the real OI/volume liquidity gates are.
+  - **Every backtest report states prominently that Stage B (manual news verification) is skipped** — it cannot be automated. Results show whether the technical rules alone would have signaled a trade, not whether a trader would also have approved it.
+  - `sentiment.get_nifty_sentiment`, `intraday_screening.get_top_gainers_losers`, `spot_validation.get_previous_day_high_low`/`get_intraday_rsi_and_wicks`/`validate_spot_chart`, and `option_confirmation.get_next_weekly_expiry`/`confirm_option_trade` all gained an optional `as_of` parameter (backward-compatible, defaults to `datetime.now()`) so they can replay a past date. `confirm_option_trade` also gained an optional `chain_fetcher` injection point (same dependency-injection pattern as Phase 5's `CapitalAllocator`/`DecisionStore`) so backtesting can supply a historical chain reconstruction instead of the live option-chain fetch.
+  - Added `test_backtest_data.py` (13 tests) and `test_backtest.py` (18 tests).
+- **Phase 7 — Execution Engine, dry-run only** (`execution.py`): builds the exact `place_order` payload an approved `TradeDecision` would require and logs it — **no version of this code calls `place_order` unless `config['DRY_RUN']` is explicitly set to `False`**, which is a deliberate, separate future decision, not part of this build.
+  - Uses `PRODUCT_NRML`, never `PRODUCT_MIS` — MIS auto-squares-off intraday, which would silently defeat BTST's entire overnight-hold premise.
+  - Found and fixed a real gap while building this: the confirmed-option pipeline never captured Groww's actual exchange `trading_symbol` (e.g. `RELIANCE26JUL1330CE`), only a synthesized display string (`RELIANCE-28JUL2026-1330CE`) that `place_order` would not recognize. `option_confirmation.select_near_itm_strikes`/`confirm_option_trade` now capture the real field as `broker_trading_symbol`, threaded through as a new (additive, default-`None`) field on `trade_decision.TradeDecision`. `execution.py` refuses to build an order for a decision missing this field, rather than guessing.
+  - `PendingExitStore` (JSON-file-backed) persists just enough state per entry (contract, quantity, exit window/deadline) to survive a process restart between the entry day and next morning's scheduled exit; `run_pending_exits` is the scheduler entry point.
+  - Added `test_execution.py` (19 tests).
+- `scanner.py` `CONFIG` gained Phase 7 keys: `DRY_RUN` (default `True`), `ORDER_TYPE`, `ORDER_PRODUCT`, `ORDER_VALIDITY`, `PENDING_EXIT_STORE_PATH`.
+
+### Fixed
+- Corrected this file's own record-keeping: the "Repository hygiene" entry below was still labeled `[Unreleased]` after it had actually been committed as `a99bcb6`/`bc575f4` on 2026-07-19 — relabeled with the real commit hashes.
+
+## [0.2.0] — Repository hygiene: universe filter fix, secret leak fix, cleanup — 2026-07-19
+**Commits:** `a99bcb6`, `bc575f4`
 
 ### Fixed
 - **Universe quality**: `universe.py`'s F&O extraction now cross-references the NSE CASH segment for a real `'EQ'` listing, excluding index underlyings (NIFTY, BANKNIFTY, FINNIFTY, ...) and placeholder/test instruments (e.g. `011NSETEST`) that could never produce valid equity OHLCV. Verified live: filtered universe went from 233 to 210 symbols, with all known junk confirmed excluded and real stocks (e.g. RELIANCE) confirmed retained.

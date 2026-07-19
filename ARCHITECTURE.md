@@ -6,7 +6,7 @@
 
 ## 1. System overview
 
-BTST Sniper is a single-process, script-driven Python CLI application. It has no server component, no database, no scheduler, and no persistence layer. Each run is a fresh, synchronous, top-to-bottom execution of `main.py` against the live Groww API, now spanning connection → sentiment → screening → spot validation → option confirmation → trade decision.
+BTST Sniper is a single-process, script-driven Python CLI application. It has no server component, no database, and no scheduler. `main.py`'s live run has no persistence layer; a separate, offline `backtest.py` run does write a CSV report (see §3.1). Each `main.py` run is a fresh, synchronous, top-to-bottom execution against the live Groww API, spanning connection → sentiment → screening → spot validation → option confirmation → trade decision. Two further modules exist but are **not called from `main.py`**: `backtest.py`/`backtest_data.py` (an offline historical replay tool, invoked separately) and `execution.py` (a dry-run-only order builder/logger, also not yet wired into the live run — see §9).
 
 ```mermaid
 flowchart TD
@@ -54,7 +54,10 @@ The one piece of cross-phase coupling that remains: `scanner.py`'s module-level 
 | `hull_suite.py` | Phase 4 | Indirectly (via `option_confirmation.py`) | Canonical Hull Moving Average (HMA), batch and streaming (`HullSuiteCalculator`) |
 | `supertrend.py` | Phase 4 | Indirectly (via `option_confirmation.py`) | Canonical SuperTrend (Wilder ATR + band ratchet), batch and streaming (`SuperTrendCalculator`) |
 | `option_confirmation.py` | Phase 4 | **Yes** | Option-chain fetch/validation, near-ITM strike selection, spread/OI/volume gating, Hull Suite + SuperTrend directional-alignment confirmation |
-| `trade_decision.py` | Phase 5 | **Yes** | Final trade eligibility: duplicate-trade prevention, fixed-amount capital allocation (with optional shared daily pool), and the approved time-based exit-window computation. Takes no client/broker argument — a pure function of its inputs plus an injected `DecisionStore`, safely reusable by a future backtesting engine |
+| `trade_decision.py` | Phase 5 | **Yes** | Final trade eligibility: duplicate-trade prevention, fixed-amount capital allocation (with optional shared daily pool), and the approved time-based exit-window computation. Takes no client/broker argument — a pure function of its inputs plus an injected `DecisionStore`, safely reusable by the backtesting engine |
+| `backtest_data.py` | Phase 6 | No (offline tool) | Chunked historical-candle fetch (works around the API's 30/90/180-day per-request duration caps) and historical option-chain/exit-price reconstruction via `get_contracts` + FNO-segment historical candles, since `get_option_chain` has no historical mode |
+| `backtest.py` | Phase 6 | No (offline tool) | Day-by-day replay orchestrator: re-runs Stages A/C/D and the Trade Decision Engine against real historical data with `as_of` set to each simulated day, computes each approved decision's actual P&L at its exit window, and produces a report (console text + CSV) |
+| `execution.py` | Phase 7 | No (not yet wired) | Builds the exact `place_order` payload an approved `TradeDecision` requires (`PRODUCT_NRML`, real `broker_trading_symbol`) and logs it; dry-run only (`config['DRY_RUN']`, default `True`) — no code path here calls `place_order` unless that flag is explicitly flipped. `PendingExitStore` (JSON-file-backed) tracks entries awaiting their next-day exit window across a process restart |
 | `main.py` | Orchestration | — | Entry point; orchestrates the full pipeline: auth → universe → sentiment → gainers/losers → manual news gate → spot validation → option confirmation → trade decision → print approved decisions |
 | `conftest.py` | Test infra | — | Pytest fixtures/markers; `@pytest.mark.integration` tests skip automatically when Groww credentials are absent |
 
@@ -112,7 +115,37 @@ sequenceDiagram
     M-->>U: printed approved trade decisions, no orders placed
 ```
 
-**Note:** the flow ends here today. Approved `TradeDecision` objects (each carrying its exit deadline) are printed and the process exits — nothing executes an order or triggers the exit. See §9.
+**Note:** the flow ends here today. Approved `TradeDecision` objects (each carrying its exit deadline) are printed and the process exits — nothing executes an order or triggers the exit. `execution.py` exists (§9) but is not called from this flow yet.
+
+### 3.1 Backtesting flow (offline, separate from `main.py`)
+
+`backtest.run_backtest(client, symbols, config, start_date, end_date)` replays the same Stage A/C/D + Trade Decision Engine logic once per historical trading day, with every function's `as_of` parameter set to that simulated day instead of the wall clock:
+
+```mermaid
+sequenceDiagram
+    participant U as User (runs backtest.py)
+    participant BT as backtest
+    participant BD as backtest_data
+    participant SE as sentiment / intraday_screening / spot_validation
+    participant OC as option_confirmation
+    participant TD as trade_decision
+    participant G as Groww API
+
+    U->>BT: run_backtest(client, symbols, config, start, end)
+    loop each trading day D (weekends skipped)
+        BT->>SE: get_nifty_sentiment / get_top_gainers_losers / validate_spot_chart(..., as_of=D)
+        SE->>G: get_historical_candles (CASH, as-of D's session)
+        BT->>OC: confirm_option_trade(..., as_of=D, chain_fetcher=historical)
+        OC->>BD: get_historical_option_snapshot(client, symbol, expiry, spot, D, config)
+        BD->>G: get_contracts + get_historical_candles (FNO, chunked)
+        BT->>TD: make_trade_decision(option, config, fresh InMemoryDecisionStore for D)
+        BT->>BD: get_historical_exit_price(client, contract, exit_window, deadline)
+        BD->>G: get_historical_candles (FNO, next trading day's exit window)
+    end
+    BT-->>U: BacktestReport (per-trade P&L, win rate, equity curve) + CSV
+```
+
+A fresh `InMemoryDecisionStore` is created for every simulated day (not shared across days), which is what makes duplicate-trade prevention and capital-pool exhaustion behave identically to a live run without any cross-day leakage. See [PRD.md](PRD.md) §12 for the three documented limitations (news-gate skipped, spread gate not enforced, current-day universe used throughout).
 
 ## 4. Folder structure
 
@@ -130,6 +163,9 @@ BTST-Snipper/
 ├── supertrend.py                  # Phase 4: SuperTrend
 ├── option_confirmation.py         # Phase 4: option chain + confirmation
 ├── trade_decision.py              # Phase 5: eligibility, capital, exit window
+├── backtest_data.py               # Phase 6: chunked historical fetch + chain reconstruction
+├── backtest.py                    # Phase 6: day-by-day replay orchestrator + report
+├── execution.py                   # Phase 7: dry-run order builder + PendingExitStore
 ├── conftest.py                    # Pytest fixtures/markers
 ├── test_*.py                      # Mocked unit tests, one per production module
 ├── .env / .env.example            # Groww credentials (gitignored)
@@ -177,8 +213,10 @@ There is no `src/` layout — all production modules are flat in the repository 
 | `GrowwAPI.get_access_token(api_key, totp=...)` / `(api_key, secret=...)` | `groww_connection.connect()` | TOTP or approval-key → access token |
 | `client.get_user_profile()` | `groww_connection.check_connection()` | Verify auth + F&O segment enabled |
 | `client.get_all_instruments()` | `universe.download_nse_fno_universe()` | Full instrument list (pandas DataFrame → dict records); both CASH and FNO segment records are read from this one call |
-| `client.get_historical_candles(exchange, segment, groww_symbol, start_time, end_time, candle_interval)` | `scanner.fetch_ohlcv`, `sentiment.get_nifty_sentiment`, `intraday_screening.calculate_symbol_pct_change`, `spot_validation.get_previous_day_high_low`, `spot_validation.get_intraday_rsi_and_wicks` | OHLCV candles, daily and 5-minute |
-| `client.get_option_chain(exchange, underlying, expiry_date)` | `option_confirmation.get_option_chain_for_symbol` | Strike/bid-ask/OI/volume data |
+| `client.get_historical_candles(exchange, segment, groww_symbol, start_time, end_time, candle_interval)` | `scanner.fetch_ohlcv`, `sentiment.get_nifty_sentiment`, `intraday_screening.calculate_symbol_pct_change`, `spot_validation.get_previous_day_high_low`, `spot_validation.get_intraday_rsi_and_wicks`, `backtest_data.fetch_historical_candles_chunked` | OHLCV candles, daily and 5-minute. Confirmed live (2026-07-19) this also returns real historical OHLCV **and open interest** for FNO option contracts (segment `FNO`, `groww_symbol` from `get_contracts`), back to 2020, subject to per-request duration caps: 30 days at 1-5min, 90 at 10-30min, 180 at hourly+ — `backtest_data.py` chunks around these |
+| `client.get_option_chain(exchange, underlying, expiry_date)` | `option_confirmation.get_option_chain_for_symbol` | Strike/bid-ask/OI/volume/`trading_symbol` data. **Live snapshot only** — no historical-by-date mode exists; `backtest_data.get_historical_option_snapshot` reconstructs an equivalent for a past date instead |
+| `client.get_contracts(exchange, underlying_symbol, expiry_date)` | `backtest_data.get_historical_option_snapshot` | Enumerates an expiry's option contract symbols in `get_contracts`-format (e.g. `NSE-RELIANCE-28Jul26-1330-CE`) — used as the `groww_symbol` for historical FNO candle fetches. Distinct from the exchange `trading_symbol` format (e.g. `RELIANCE26JUL1330CE`) returned inside a live option-chain quote |
+| `client.place_order(validity, exchange, order_type, product, quantity, segment, trading_symbol, transaction_type, ...)` | `execution.execute_entry` / `execute_exit` | Order placement. **Only called when `config['DRY_RUN']` is explicitly `False`** — the default and only mode exercised by this codebase's tests logs the built order instead |
 
 **Hard rule:** `candle_interval` and other enum-like parameters must be passed via `GrowwAPI.CANDLE_INTERVAL_*` constants, never hand-typed strings — a hand-typed `'5min'` shipped in three call sites and was rejected outright by the live API. Fixed 2026-07-19; see [CHANGELOG.md](CHANGELOG.md).
 
@@ -187,10 +225,12 @@ There is no `src/` layout — all production modules are flat in the repository 
 - **OHLCV candle dict** (post-parsing, used across Phase 2/3): `{'date': str, 'open': float, 'high': float, 'low': float, 'close': float, 'volume': int}`, oldest-first.
 - **Gainer/loser dict** (`intraday_screening.py`): `{'symbol': str, 'pct_change': float, 'open': float, 'current': float}`.
 - **`validate_spot_chart` return** (`spot_validation.py`): `(is_valid: bool, reason: Optional[str], details: Optional[dict])`. On success, `details` is `{'current_price', 'closes_5min', 'highs_5min', 'lows_5min'}` — this is what `main.py` forwards into Phase 4, avoiding a second live fetch for the same candles.
-- **Confirmed-option dict** (`option_confirmation.confirm_option_trade`, on success): `{symbol, trade_type, strike, option_symbol, bid, ask, spread_pct, hull_suite, supertrend_level, spot_price, oi, volume, expiry, timestamp}`. This is also the exact input shape `trade_decision.make_trade_decision` expects.
-- **`TradeDecision`** (`trade_decision.py`, frozen dataclass): `{symbol, trade_type, eligible, reason, trade_date, decision_time, allocated_capital, quantity, option_symbol, strike, ask, expiry, exit_rule, exit_window_start, exit_window_end, exit_deadline}`. Exit-window fields are only populated when `eligible=True`. `trade_date` is derived from the confirmed option's own `timestamp`, never from `datetime.now()`, so the function is safely replayable for a future backtest.
-- **`DecisionStore`** (`trade_decision.py`, ABC): pluggable duplicate-trade and capital-pool tracking (`has_traded`, `remaining_capital`, `record`). `InMemoryDecisionStore` is the default, process-local implementation; a persistence-backed or backtest-scoped store can implement the same interface without touching `make_trade_decision`.
+- **Confirmed-option dict** (`option_confirmation.confirm_option_trade`, on success): `{symbol, trade_type, strike, option_symbol, broker_trading_symbol, bid, ask, spread_pct, hull_suite, supertrend_level, spot_price, oi, volume, expiry, timestamp}`. This is also the exact input shape `trade_decision.make_trade_decision` expects. `broker_trading_symbol` is Groww's real exchange trading symbol (from the option-chain quote's own `trading_symbol` field); `option_symbol` is a synthesized display string only — `execution.py` uses exclusively the former.
+- **`TradeDecision`** (`trade_decision.py`, frozen dataclass): `{symbol, trade_type, eligible, reason, trade_date, decision_time, allocated_capital, quantity, option_symbol, strike, ask, expiry, exit_rule, exit_window_start, exit_window_end, exit_deadline, broker_trading_symbol}`. Exit-window fields are only populated when `eligible=True`. `trade_date` is derived from the confirmed option's own `timestamp`, never from `datetime.now()`, so the function is safely replayable for backtesting.
+- **`DecisionStore`** (`trade_decision.py`, ABC): pluggable duplicate-trade and capital-pool tracking (`has_traded`, `remaining_capital`, `record`). `InMemoryDecisionStore` is the default, process-local implementation; `backtest.py` constructs a fresh one per simulated day. A persistence-backed store could implement the same interface without touching `make_trade_decision`.
 - **`CapitalAllocator`** (`trade_decision.py`, ABC): pluggable capital-sizing strategy (`allocate`). `FixedAmountAllocator` implements the approved rule.
+- **`BacktestTrade` / `BacktestReport`** (`backtest.py`, dataclasses): one approved `TradeDecision` replayed against its actual historical outcome (`entry_ask`, `exit_price`, `exit_price_approximated`, `pnl`), aggregated into a report with `total_pnl`/`win_rate`/`equity_curve` properties, `format_backtest_report` (console text, always including the news-gate caveat) and `write_backtest_report_csv`.
+- **Order-payload dict** (`execution.build_entry_order`/`build_exit_order`): exactly `place_order`'s kwarg shape (`validity, exchange, order_type, product, quantity, segment, trading_symbol, transaction_type`), built from a `TradeDecision`. Raises `ValueError` for an ineligible decision or one missing `broker_trading_symbol`, rather than guessing.
 
 ## 6. Configuration
 
@@ -205,6 +245,9 @@ All tunable parameters live in one place: the `CONFIG` dict at the top of `scann
 | `MAX_SPREAD_PERCENT`, `NEAR_ITM_DISTANCE_PCT`, `MIN_OPEN_INTEREST`, `MIN_VOLUME_LOTS` | 2.0%, 2.0%, 100, 50 | `option_confirmation.py` | 4 |
 | `MAX_CAPITAL_PER_TRADE` | ₹20,000 | `trade_decision.py` (`FixedAmountAllocator`) | 5 |
 | `TOTAL_CAPITAL` | `None` (unlimited) | `trade_decision.py` (`InMemoryDecisionStore`) | 5 |
+| `DRY_RUN` | `True` | `execution.py` — must stay `True` until an explicit, separate decision to go live | 7 |
+| `ORDER_TYPE`, `ORDER_PRODUCT`, `ORDER_VALIDITY` | `MARKET`, `NRML`, `DAY` | `execution.py` order builder | 7 |
+| `PENDING_EXIT_STORE_PATH` | `pending_exits.json` | `execution.PendingExitStore` | 7 |
 
 Module-level constant `LOOKBACK_DAYS` in `scanner.py` is currently `1` (set for Phase 3's intraday-only needs). This is **incompatible** with the still-present Phase 2 `scan_symbols`, whose `MIN_REQUIRED_CANDLES` requires 55+ daily candles — a latent landmine if Phase 2 code is ever re-invoked without an explicit `lookback_days` override. See [PROJECT_STATUS.md](PROJECT_STATUS.md) → Outstanding TODOs.
 
@@ -233,9 +276,12 @@ conftest.py
 | `test_option_confirmation.py` | Hull Suite, SuperTrend, strike selection, spread/OI/volume gating | Mocked |
 | `test_phase3_to_phase4_handoff.py` | `Phase4Handoff` construction/validation | Mocked |
 | `test_trade_decision.py` | Capital allocation, duplicate prevention, exit-window computation (including weekend rollover and the documented NSE-holiday limitation) | Mocked, no client dependency |
+| `test_backtest_data.py` | Chunked historical fetch (splitting, dedup, per-chunk failure isolation), historical option-chain/exit-price reconstruction | Mocked |
+| `test_backtest.py` | Day-by-day replay orchestration (fresh store per day, per-day failure isolation), P&L/win-rate/equity-curve arithmetic, report formatting/CSV output | Mocked (patches `backtest.py`'s own collaborator references) |
+| `test_execution.py` | Order-payload construction (`NRML` not `MIS`, `broker_trading_symbol` not `option_symbol`), dry-run never calls `place_order`, `PendingExitStore` round-trip, exit-window-arrived/late scheduling | Mocked |
 | `test_integration.py` | Live OHLCV fetch, live auth | **Live** — gated by `@pytest.mark.integration`, runs when `.env` credentials are present (they are, in this repo's local setup) |
 
-As of the last full run: **221 tests collected, 221 passing, 0 failing** — the suite is fully green.
+As of the last full run: **271 tests collected, 271 passing, 0 failing** — the suite is fully green.
 
 `scripts/` no longer contains anything pytest collects: `explore_option_chain_correct.py`, `explore_option_chain_final.py`, and `explore_symbol_formats.py` (renamed from their former `test_*.py` names, which were being accidentally collected and, in two cases, executed live API calls with zero real test items).
 
@@ -254,19 +300,22 @@ As of the last full run: **221 tests collected, 221 passing, 0 failing** — the
 | Option chain fetch + near-ITM strike selection + spread/OI/volume gating | **Implemented**, unit-tested, **wired into `main.py`** |
 | Trade Decision Engine: duplicate prevention, capital allocation, exit window | **Implemented**, unit-tested, **wired into `main.py`** |
 | Phase 3 → Phase 4 → Phase 5 hand-off | **Implemented** end-to-end (mocked dry run verified) |
-| Order execution / broker order placement | **Not implemented, not designed** |
-| Actually triggering the exit at the computed deadline | **Not implemented** — the deadline is computed, nothing acts on it |
+| Backtesting Engine (replay Stages A/C/D + Trade Decision Engine against real history, P&L report) | **Implemented** (`backtest.py`, `backtest_data.py`) — not yet run against a real multi-week range |
+| Order execution / broker order placement | **Implemented as dry-run only** (`execution.py`) — builds and logs the exact order; `place_order` is never called unless `DRY_RUN` is explicitly set to `False`. Not yet wired into `main.py` |
+| Actually triggering the exit at the computed deadline | **Implemented as a scheduler entry point** (`execution.run_pending_exits`), dry-run only — must be invoked by an external cron/scheduled task; nothing inside this codebase calls it automatically yet |
 | Position sizing beyond fixed-amount capital allocation | **Not implemented, not specified** (portfolio-level exposure) |
-| Persistence of scan results / trade decisions (DB, file log, etc.) | **Not implemented** — console output only |
+| Persistence of scan results / trade decisions (DB, file log, etc.) | **Partially implemented** — a backtest run writes a CSV report; `execution.PendingExitStore` persists only the minimal state needed to survive a restart between entry and exit, not a full audit trail; live scan console output is otherwise not saved anywhere |
 | Scheduling (auto-running at 2:55 PM / 3:20 PM) | **Not implemented** — manual invocation + manual `input()` gate |
 
 ## 9. Planned future modules
 
 These are inferred from the existing code's own structure and comments, not newly invented here — see [ROADMAP.md](ROADMAP.md) for sequencing:
 
-- **Execution Engine** — not yet designed. Needs order placement, position tracking, and a mechanism to actually trigger the exit at each `TradeDecision`'s computed deadline.
-- **Persistence layer** — for audit/backtesting, scan results and trade decisions are currently not saved anywhere.
-- **Scheduler** — to remove the manual invocation for the parts of the workflow that don't require human judgment (the news-verification step itself should very likely remain manual per strategy design — see [PRD.md](PRD.md)).
+- **Wiring `execution.py` into `main.py`** — the dry-run order builder exists and is unit-tested but is not yet called as a step in the live workflow; today it must be invoked separately.
+- **Live order placement (Phase 8)** — flipping `DRY_RUN` to `False` is a deliberate, separate future decision, not an incidental config change; requires reviewing dry-run output across real trading days first.
+- **A live-triggered scheduler** for `execution.run_pending_exits` — today it must be invoked manually or via an external cron/scheduled task at the right morning wall-clock time.
+- **Full persistence layer (Phase 9)** — a queryable audit trail for live scan results, trade decisions, and executed trades; today only backtest CSV reports and the minimal `PendingExitStore` exist.
+- **Scheduler** for the time-boxed steps that don't require human judgment (the news-verification step itself should very likely remain manual per strategy design — see [PRD.md](PRD.md)).
 - **Legacy Phase 2 disposition** — an explicit decision (keep as an alternate mode with its own entry point, or remove) is still pending; it remains dead code with a latent bug (`LOOKBACK_DAYS = 1` incompatible with its own 55-candle minimum) in the meantime.
 
 ---

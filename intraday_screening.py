@@ -89,40 +89,44 @@ def get_top_gainers_losers(
     client: Any,
     symbols: List[str],
     top_n: int = 5,
-    retry_attempts: int = 2
+    retry_attempts: int = 2,
+    as_of: Optional[datetime] = None,
 ) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
     """
     Rank NSE F&O underlyings by intraday % change and return top gainers/losers.
-    
+
     BTST Strategy (2:55 PM):
         1. Fetch 5-minute candles for all 225 NSE F&O underlyings
         2. Calculate % change from 09:15 AM open to current price
         3. Select Top 5 Gainers (highest % change) → for CALL trades
         4. Select Top 5 Losers (lowest % change) → for PUT trades
-    
+
     Args:
         client: GrowwAPI client instance
         symbols: List of NSE F&O underlying symbols (e.g., ['RELIANCE', 'INFY', ...])
         top_n: Number of top gainers/losers to return (default 5)
         retry_attempts: Number of retries for failed symbols (default 2)
-    
+        as_of: simulate "now" as this datetime instead of the wall clock --
+            used by the backtesting engine to replay a past trading day.
+            Defaults to datetime.now() for live use.
+
     Returns:
         Tuple of two lists:
           - gainers: List of dicts with keys: symbol, pct_change, open, current
           - losers: List of dicts with keys: symbol, pct_change, open, current
         Sorted by % change (gainers: descending, losers: ascending)
-    
+
     Note:
         - Gracefully handles API failures; skips symbols with errors
         - Continues processing even if some symbols fail
         - Returns whatever gainers/losers were successfully fetched
-    
+
     Performance:
         - 225 symbols × ~10 req/sec = ~22.5 seconds total
         - Acceptable for 2:55 PM - 3:20 PM window
     """
     results = []
-    now = datetime.now()
+    now = as_of or datetime.now()
     today_open_time = now.replace(hour=9, minute=15, second=0, microsecond=0)
     current_time = now.strftime('%Y-%m-%d %H:%M:%S')
     start_time = today_open_time.strftime('%Y-%m-%d %H:%M:%S')
