@@ -28,6 +28,7 @@ def test_production_phase4_confirms_a_valid_handoff():
     assert handoff is not None
     client = Mock()
     client.get_expiries.return_value = {"expiries": [(datetime.now() + timedelta(days=14)).strftime("%Y-%m-%d")]}
+    client.get_instrument_by_groww_symbol.return_value = {"lot_size": "500"}
     client.get_option_chain.return_value = {
         "underlying_ltp": 2500,
         "strikes": {
@@ -44,6 +45,7 @@ def test_production_phase4_confirms_a_valid_handoff():
     assert confirmed, message
     assert option is not None
     assert option["strike"] == 2450
+    assert option["lot_size"] == 500
 
 
 def test_production_phase4_rejects_handoff_with_invalid_candles():

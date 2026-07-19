@@ -40,13 +40,15 @@ Builds the exact broker order payload an approved `TradeDecision` requires and l
 ## Current Phase
 
 **Post-Phase-7 state** (this session):
-- Backtesting Engine and dry-run Execution Engine both built, unit-tested, and wired/run (277/277 tests passing).
+- Backtesting Engine and dry-run Execution Engine both built, unit-tested, and wired/run (292/292 tests passing).
 - **Ran a real 2-week/37-symbol backtest and found two real bugs before trusting the result**: (1) `get_next_weekly_expiry()` computed a date matching no real expiry, ever — also affecting the already-live Phase 4 path, since NSE equity F&O expiries are monthly on the last Tuesday, not weekly Thursdays; (2) a backtest-only bug where reconstructed strikes always had `bidPrice == askPrice`, failing `validate_spread`'s strict `ask > bid` check and silently zeroing every trade. Both fixed; the corrected backtest then produced a real, verified 15-trade result (42.9% win rate, −₹7,876 over this small sample — a pipeline-correctness check, not a performance verdict). See [PROJECT_STATUS.md](PROJECT_STATUS.md) and [CHANGELOG.md](CHANGELOG.md).
 - Found and fixed a related gap while building the Execution Engine: the confirmed-option pipeline never captured Groww's real exchange `trading_symbol`, only a synthesized display string.
 - `sentiment.py`, `intraday_screening.py`, `spot_validation.py`, `option_confirmation.py` all gained an optional, backward-compatible `as_of` parameter so their logic can replay a past date for backtesting.
+- Added Excel export for backtest reports (`write_backtest_report_excel`) and saved the first real run's results into `backtest_results/`.
+- **Found and fixed a third, more fundamental gap, raised by the user inspecting that first backtest's output**: Phase 5's position sizing (`quantity = floor(allocated_capital / ask)`) was equities-shaped, with no concept of an exchange-defined options lot at all — it produced a RELIANCE quantity of 609 against a real lot size of 500, a quantity no exchange could actually execute. `option_confirmation.get_lot_size` now looks up the real lot size live (`client.get_instrument_by_groww_symbol`); `make_trade_decision` now sizes every trade as whole `CONFIG['LOTS_PER_TRADE']` (default 1) lots, rejecting outright rather than partially filling or downsizing when even the configured lot count can't be afforded. See [CHANGELOG.md](CHANGELOG.md).
 
 **Remaining before this phase closes:**
-- A larger, longer, full-universe backtest run, now that the pipeline is verified correct on a small sample.
+- A larger, longer, full-universe backtest run, now that the pipeline is verified correct on a small sample (note: the sample backtest report already saved in `backtest_results/` predates the lot-size fix and should be re-run before drawing any conclusions from it).
 - Solve the `get_contracts`-can't-enumerate-expired-expiries limitation if deeper historical backtesting is wanted.
 - A full live end-to-end run on an actual trading day (still pending — no verification to date has been full-pipeline-live on a real trading session).
 - The credential-rotation recommendation from the earlier hygiene pass.

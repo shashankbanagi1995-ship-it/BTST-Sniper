@@ -5,3 +5,4 @@ __pycache__/
 .pytest_cache/
 .coverage
 pending_exits.json
+~$*.xlsx

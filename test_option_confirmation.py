@@ -16,8 +16,10 @@ from unittest.mock import Mock, patch
 from hull_suite import calculate_hull_suite, calculate_wma, HullSuiteCalculator
 from supertrend import calculate_supertrend, calculate_atr, SuperTrendCalculator
 from option_confirmation import (
+    build_fno_contract_symbol,
     build_phase4_handoff,
     format_confirmed_option,
+    get_lot_size,
     get_next_expiry,
     select_near_itm_strikes,
     validate_option_chain,
@@ -391,6 +393,7 @@ class TestOptionConfirmationIntegration:
         client = Mock()
         future_expiry = (datetime.now() + timedelta(days=14)).strftime("%Y-%m-%d")
         client.get_expiries = Mock(return_value={"expiries": [future_expiry]})
+        client.get_instrument_by_groww_symbol = Mock(return_value={"lot_size": "500"})
         client.get_option_chain = Mock(return_value={
             "underlying_ltp": 2500.00,
             "strikes": {
@@ -430,6 +433,7 @@ class TestOptionConfirmationIntegration:
         assert option["symbol"] == "RELIANCE"
         assert option["trade_type"] == "CALL"
         assert option["strike"] in [2450, 2500]
+        assert option["lot_size"] == 500
     
     def test_confirm_put_integration(self, mock_client):
         """Test complete PUT confirmation flow."""
@@ -534,6 +538,47 @@ class TestGetNextExpiry:
         client.get_expiries = Mock(side_effect=side_effect)
         result = get_next_expiry(client, "NSE", "RELIANCE", as_of=datetime(2026, 12, 30))
         assert result == "2027-01-26"
+
+
+class TestBuildFnoContractSymbol:
+    def test_integer_strike(self):
+        assert build_fno_contract_symbol("RELIANCE", "2026-07-28", 1330.0, "CE") == "NSE-RELIANCE-28Jul26-1330-CE"
+
+    def test_fractional_strike(self):
+        assert build_fno_contract_symbol("RELIANCE", "2026-07-28", 1330.5, "PE") == "NSE-RELIANCE-28Jul26-1330.5-PE"
+
+
+class TestGetLotSize:
+    """Regression coverage for the lot-size sizing bug: quantity was being
+    computed as floor(capital / premium) with no concept of an exchange lot
+    at all, producing quantities like 609 for RELIANCE (real lot size 500,
+    verified live 2026-07-19 via get_instrument_by_groww_symbol).
+    """
+
+    def test_returns_int_lot_size_from_string_field(self):
+        client = Mock()
+        client.get_instrument_by_groww_symbol = Mock(return_value={"lot_size": "500"})
+        assert get_lot_size(client, "NSE-RELIANCE-28Jul26-1330-CE") == 500
+
+    def test_returns_none_when_field_missing(self):
+        client = Mock()
+        client.get_instrument_by_groww_symbol = Mock(return_value={"tick_size": "0.05"})
+        assert get_lot_size(client, "NSE-RELIANCE-28Jul26-1330-CE") is None
+
+    def test_returns_none_when_lot_size_non_positive(self):
+        client = Mock()
+        client.get_instrument_by_groww_symbol = Mock(return_value={"lot_size": "0"})
+        assert get_lot_size(client, "NSE-RELIANCE-28Jul26-1330-CE") is None
+
+    def test_returns_none_when_response_not_a_dict(self):
+        client = Mock()
+        client.get_instrument_by_groww_symbol = Mock(return_value=None)
+        assert get_lot_size(client, "NSE-RELIANCE-28Jul26-1330-CE") is None
+
+    def test_returns_none_when_lookup_raises(self):
+        client = Mock()
+        client.get_instrument_by_groww_symbol = Mock(side_effect=RuntimeError("boom"))
+        assert get_lot_size(client, "NSE-RELIANCE-28Jul26-1330-CE") is None
 
 
 class TestPhase4ProductionBoundaries:

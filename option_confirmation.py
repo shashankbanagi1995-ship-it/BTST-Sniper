@@ -95,6 +95,55 @@ def get_next_expiry(
     return min(valid) if valid else None
 
 
+def build_fno_contract_symbol(underlying: str, expiry: str, strike: float, option_type: str) -> str:
+    """Build the get_contracts/get_instrument_by_groww_symbol-style groww_symbol
+    for a specific option contract.
+
+    Args:
+        underlying: NSE F&O underlying symbol (e.g. 'RELIANCE').
+        expiry: expiry date 'YYYY-MM-DD', as returned by get_next_expiry.
+        strike: strike price.
+        option_type: 'CE' or 'PE'.
+
+    Returns:
+        e.g. 'NSE-RELIANCE-28Jul26-1330-CE', matching the exact format both
+        get_contracts and get_instrument_by_groww_symbol use (verified live,
+        2026-07-19).
+    """
+    expiry_str = datetime.strptime(expiry, "%Y-%m-%d").strftime("%d%b%y")
+    strike_str = str(int(strike)) if float(strike).is_integer() else str(strike)
+    return f"NSE-{underlying}-{expiry_str}-{strike_str}-{option_type}"
+
+
+def get_lot_size(client: Any, groww_symbol: str) -> Optional[int]:
+    """Look up the exchange-defined lot size for an option contract.
+
+    Verified live (2026-07-19): client.get_instrument_by_groww_symbol returns
+    a 'lot_size' field (e.g. '500' for RELIANCE) as part of the contract's
+    static instrument metadata. Unlike bid/ask, lot size does not change
+    day-to-day for a given contract, so it is safe to look up live even when
+    replaying a past backtest day -- same precedent as get_next_expiry.
+
+    Returns None if the lookup fails, or the field is missing/non-positive --
+    callers (trade_decision.make_trade_decision) must treat that as "this
+    trade cannot be sized," never silently fall back to a per-unit quantity.
+    That fallback is the exact bug this function exists to close: sizing by
+    floor(capital / premium) with no lot-size awareness produced quantities
+    like 609 for a stock whose real exchange lot size is 500.
+    """
+    try:
+        instrument = client.get_instrument_by_groww_symbol(groww_symbol=groww_symbol)
+    except Exception:
+        return None
+    if not isinstance(instrument, dict):
+        return None
+    try:
+        lot_size = int(float(instrument.get("lot_size")))
+    except (TypeError, ValueError):
+        return None
+    return lot_size if lot_size > 0 else None
+
+
 def _as_positive_float(value: Any) -> Optional[float]:
     try:
         result = float(value)
@@ -248,6 +297,12 @@ def confirm_option_trade(
             here instead -- this is the only seam needed to replay this
             function against a past date, since get_option_chain itself has
             no historical mode.
+
+    On success, the returned dict's 'lot_size' key is the exchange-defined
+    lot size looked up via get_lot_size, or None if that lookup failed.
+    trade_decision.make_trade_decision is the single point that rejects a
+    candidate over a missing/invalid lot_size -- this function only attaches
+    whatever it found, live or during backtest replay.
     """
     handoff = build_phase4_handoff(symbol, trade_type, spot_price, closes_5min, highs_5min, lows_5min)
     if handoff is None:
@@ -288,6 +343,8 @@ def confirm_option_trade(
             LOGGER.info("Phase 4 rejected %s %s: %s", symbol, trade_type, message)
             return False, message, None
         expiry_display = datetime.strptime(expiry, "%Y-%m-%d").strftime("%d%b%Y").upper()
+        groww_symbol = build_fno_contract_symbol(symbol, expiry, strike["strike"], strike["type"])
+        lot_size = get_lot_size(client, groww_symbol)
         return True, "CONFIRMED", {
             "symbol": symbol, "trade_type": trade_type, "strike": strike["strike"],
             "option_symbol": f"{symbol}-{expiry_display}-{int(strike['strike'])}{strike['type']}",
@@ -295,6 +352,7 @@ def confirm_option_trade(
             "bid": strike["bid"], "ask": strike["ask"], "spread_pct": strike["spread_pct"],
             "hull_suite": hull, "supertrend_level": level, "spot_price": chain_spot,
             "oi": strike["oi"], "volume": strike["volume"], "expiry": expiry_display,
+            "lot_size": lot_size,
             "timestamp": (as_of or datetime.now()).isoformat(),
         }
     message = f"No {trade_type} strikes pass spread, OI, and volume validation"

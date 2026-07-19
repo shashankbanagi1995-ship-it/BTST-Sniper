@@ -4,7 +4,27 @@ All notable changes to this project are recorded here. Format loosely follows [K
 
 ---
 
-## [Unreleased] — 2026-07-19 (Two critical bugs found and fixed via a real backtest run)
+## [Unreleased] — Lot-size-aware position sizing (Phase 5 revision)
+
+Raised by the user after inspecting the first real backtest's output: a RELIANCE trade showed quantity 609 against a real exchange lot size of 500 -- not a multiple of the lot size, and not an order any exchange could actually execute.
+
+### Fixed
+- **Position sizing was equities-shaped, not options-shaped.** `trade_decision.make_trade_decision` sized every trade as `quantity = floor(allocated_capital / ask)` -- the correct formula for buying shares, where any integer quantity is valid, but wrong for exchange-traded options, which only execute in multiples of a fixed, exchange-defined lot size. This was a known, explicitly documented gap (PRD.md §8 originally said lot-size-aware sizing was "out of scope" for Phase 5, deferred to a future execution layer) that fell through the seam when Phase 7 (Execution Engine) was built and wired in without ever actually closing it -- `execution.py` passes `decision.quantity` straight into the order payload with no lot-size awareness of its own either.
+  - **Fix**: `option_confirmation.get_lot_size` looks up the real exchange lot size live via `client.get_instrument_by_groww_symbol` (verified live 2026-07-19: this returns a `lot_size` field, e.g. `'500'` for RELIANCE, keyed by the same `groww_symbol` format `get_contracts` already uses -- so one lookup mechanism serves both the live and backtest-replay paths). `confirm_option_trade` now attaches this as `lot_size` on its returned dict.
+  - `trade_decision.make_trade_decision` now sizes every trade as `quantity = lot_size * CONFIG['LOTS_PER_TRADE']` (new config key, default `1`). `CONFIG['MAX_CAPITAL_PER_TRADE']` is now a ceiling, not a spend target: if the configured lot count would cost more than the ceiling, or no valid lot size could be resolved, the candidate is rejected outright -- never partially filled, never silently downsized to fewer lots. `allocated_capital` now records the real spend (`ask * lot_size * lots`), not the full ceiling.
+  - `build_fno_contract_symbol` moved from `backtest_data.py` to `option_confirmation.py` (re-exported from its old location for compatibility) so both the live and backtest code paths can build the `groww_symbol` needed for the lot-size lookup without a circular import.
+  - `TradeDecision` gained two additive fields: `lot_size` and `lots`.
+  - Added `TestGetLotSize` (5 tests), `TestBuildFnoContractSymbol` (2 tests, in `test_option_confirmation.py`), and `TestLotSizeAwareSizing` (8 tests, in `test_trade_decision.py`) -- including a direct regression test reproducing the reported RELIANCE scenario.
+
+## [0.3.2] — Excel export for backtest reports — 2026-07-19
+**Commit:** `f14f020`
+
+### Added
+- `backtest.write_backtest_report_excel` -- a Summary + Trades two-sheet `.xlsx` export mirroring the existing CSV writer, for opening a backtest report directly in Excel. Added `openpyxl` to `pyproject.toml` dependencies.
+- Saved the first real backtest run (2026-07-06 to 2026-07-17, 37 symbols) into `backtest_results/` as both CSV and `.xlsx`, since it previously only existed in an ephemeral scratch directory.
+
+## [0.3.1] — Two critical bugs found and fixed via a real backtest run — 2026-07-19
+**Commit:** `4605703`
 
 Both of these were found by actually running `backtest.py` against real historical data and refusing to accept "zero trades" at face value -- see [PROJECT_STATUS.md](PROJECT_STATUS.md) for the narrative.
 

@@ -13,17 +13,32 @@ DecisionStore they inject (a long-lived one for live trading, a fresh one
 per simulated day for backtesting) and where the confirmed_option dicts come
 from (a live Phase 4 run vs. a historical replay).
 
-Capital allocation rule (approved 2026-07-19, see PRD.md Section 8):
+Capital allocation rule (approved 2026-07-19, revised same day for
+lot-size-aware sizing -- see PRD.md Section 8):
     - Fixed amount per trade: CONFIG['MAX_CAPITAL_PER_TRADE'] (default
-      Rs 20,000), sized down to whatever whole quantity of the confirmed
-      option's ask price fits within that amount. A candidate whose premium
-      alone exceeds the allocated amount (quantity would be 0) is rejected,
-      not partially filled.
+      Rs 20,000) is a ceiling, not a target to fully spend. Quantity is
+      always CONFIG['LOTS_PER_TRADE'] (default 1) whole exchange lots of the
+      confirmed option's real lot size -- never a raw floor(capital / ask)
+      share count. If lots_per_trade lots at the confirmed ask would cost
+      more than the ceiling, or no valid lot size could be resolved at all,
+      the candidate is rejected outright -- never partially filled, never
+      rounded down to fewer lots than configured. allocated_capital records
+      what was actually spent (ask * lot_size * lots_per_trade), which can be
+      less than the ceiling.
+    - This closes a real gap found 2026-07-19: the original ask-only sizing
+      was equities-shaped (any integer quantity is valid) and had no concept
+      of an options lot at all, so it happily produced quantities like 609
+      for RELIANCE (real lot size 500) -- a number no option order can
+      actually execute at.
     - Optional CONFIG['TOTAL_CAPITAL'] caps total capital committed across
       all decisions for a single trade_date; None means unlimited (only the
       per-trade cap applies). When the remaining pool can't cover a full
       per-trade allocation, that candidate is rejected -- other candidates
-      in the same run are still evaluated independently.
+      in the same run are still evaluated independently. Note this pool
+      pre-check still compares against the full MAX_CAPITAL_PER_TRADE
+      ceiling, not the (possibly smaller) real lot cost -- a known,
+      conservative approximation left as-is since CONFIG['TOTAL_CAPITAL'] is
+      None (unlimited) in every real run so far.
     - Duplicate-trade prevention: the same (symbol, trade_type, trade_date)
       cannot be approved twice.
 
@@ -41,10 +56,6 @@ Step 5, "The Exit Plan"):
       day the market is closed. Known limitation, not a silent bug.
     - This module only computes the deadline. Actually placing the exit
       order at that time is a future Execution Engine (Phase 7) concern.
-
-Lot-size-aware, exchange-accurate order sizing is out of scope here -- that
-belongs to a future execution/broker-integration layer. This engine sizes
-capital allocation, not an executable broker order.
 """
 
 from abc import ABC, abstractmethod
@@ -78,6 +89,8 @@ class TradeDecision:
     exit_window_end: Optional[str] = None
     exit_deadline: Optional[str] = None
     broker_trading_symbol: Optional[str] = None
+    lot_size: Optional[int] = None
+    lots: int = 0
 
 
 class CapitalAllocator(ABC):
@@ -220,11 +233,16 @@ def make_trade_decision(
             option_confirmation.confirm_option_trade on success --
             {symbol, trade_type, strike, option_symbol, broker_trading_symbol,
              bid, ask, spread_pct, hull_suite, supertrend_level, spot_price,
-             oi, volume, expiry, timestamp}. broker_trading_symbol is
-             Groww's real exchange trading symbol (e.g. 'RELIANCE26JUL1330CE')
-             -- option_symbol is a synthesized display string only, never
-             valid as an order's trading_symbol (see execution.py).
-        config: CONFIG dict; reads MAX_CAPITAL_PER_TRADE (default 20,000).
+             oi, volume, expiry, lot_size, timestamp}. broker_trading_symbol
+             is Groww's real exchange trading symbol (e.g.
+             'RELIANCE26JUL1330CE') -- option_symbol is a synthesized display
+             string only, never valid as an order's trading_symbol (see
+             execution.py). lot_size is the exchange-defined lot size (e.g.
+             500 for RELIANCE), or None if that lookup failed -- a missing or
+             invalid lot_size rejects the candidate here, it is never
+             defaulted or guessed.
+        config: CONFIG dict; reads MAX_CAPITAL_PER_TRADE (default 20,000)
+            and LOTS_PER_TRADE (default 1).
         decision_store: shared state for duplicate-trade and pool tracking.
         allocator: override the default FixedAmountAllocator (e.g. for tests
             or a future alternative allocation strategy); config's
@@ -266,19 +284,36 @@ def make_trade_decision(
         )
 
     ask = confirmed_option.get("ask")
-    quantity = int(allocated_capital // ask) if ask else 0
-    if quantity < 1:
+    lot_size = confirmed_option.get("lot_size")
+    lots_per_trade = config.get("LOTS_PER_TRADE", 1)
+
+    if not ask or not lot_size or lot_size <= 0:
+        return TradeDecision(
+            symbol=symbol,
+            trade_type=trade_type,
+            eligible=False,
+            reason=f"No valid lot size available for {symbol} {trade_type} -- cannot size a lot-based order",
+            trade_date=trade_date,
+            decision_time=decision_time,
+        )
+
+    required_capital = ask * lot_size * lots_per_trade
+    if required_capital > allocated_capital:
         return TradeDecision(
             symbol=symbol,
             trade_type=trade_type,
             eligible=False,
             reason=(
-                f"Premium {ask:.2f} exceeds allocated capital "
-                f"{allocated_capital:.2f} (0 quantity)"
+                f"{lots_per_trade} lot(s) of {lot_size} at premium {ask:.2f} needs "
+                f"Rs {required_capital:.2f}, only Rs {allocated_capital:.2f} allocated "
+                f"-- cannot buy even {lots_per_trade} lot(s)"
             ),
             trade_date=trade_date,
             decision_time=decision_time,
         )
+
+    quantity = lot_size * lots_per_trade
+    allocated_capital = required_capital  # actual spend, not the configured ceiling
 
     exit_window_start, exit_window_end, exit_deadline = compute_exit_window(trade_date)
 
@@ -300,6 +335,8 @@ def make_trade_decision(
         exit_window_end=exit_window_end,
         exit_deadline=exit_deadline,
         broker_trading_symbol=confirmed_option.get("broker_trading_symbol"),
+        lot_size=lot_size,
+        lots=lots_per_trade,
     )
     decision_store.record(decision)
     return decision
@@ -311,6 +348,7 @@ def format_trade_decision(decision: TradeDecision) -> str:
         return (
             f"  ✓ {decision.symbol:<10} {decision.trade_type:>4} DECISION APPROVED "
             f"- {decision.option_symbol} qty={decision.quantity} "
+            f"({decision.lots} lot(s) x {decision.lot_size}) "
             f"(capital={decision.allocated_capital:.2f})\n"
             f"      Exit window: {decision.exit_window_start} to {decision.exit_window_end} "
             f"(deadline {decision.exit_deadline}) -- exit unconditionally, no SL/target"

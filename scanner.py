@@ -36,9 +36,11 @@ CONFIG = {
     'MIN_OPEN_INTEREST': 100,             # Minimum OI for option
     'MIN_VOLUME_LOTS': 50,                # Minimum volume in lots
 
-    # Phase 5: Trade Decision Engine (Capital Allocation) - approved 2026-07-19
-    'MAX_CAPITAL_PER_TRADE': 20_000,      # Fixed max option-premium value per trade (INR)
+    # Phase 5: Trade Decision Engine (Capital Allocation) - approved 2026-07-19,
+    # revised 2026-07-19 for lot-size-aware sizing
+    'MAX_CAPITAL_PER_TRADE': 20_000,      # Ceiling per trade (INR); actual spend is ask*lot_size*LOTS_PER_TRADE
     'TOTAL_CAPITAL': None,                # Optional shared daily pool; None = unlimited
+    'LOTS_PER_TRADE': 1,                  # Whole exchange lots per trade; never a fractional/raw share count
 
     # Phase 7: Execution Engine (dry-run only) - added 2026-07-19
     'DRY_RUN': True,                      # Must stay True until a separate, explicit decision to go live

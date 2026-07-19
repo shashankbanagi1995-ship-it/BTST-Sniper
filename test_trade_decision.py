@@ -16,7 +16,7 @@ from trade_decision import (
 )
 
 
-def _confirmed_option(symbol="RELIANCE", trade_type="CALL", ask=25.0, timestamp="2026-07-17T15:20:00"):
+def _confirmed_option(symbol="RELIANCE", trade_type="CALL", ask=25.0, timestamp="2026-07-17T15:20:00", lot_size=500):
     """Build a dict matching option_confirmation.confirm_option_trade's success shape."""
     return {
         "symbol": symbol,
@@ -32,6 +32,7 @@ def _confirmed_option(symbol="RELIANCE", trade_type="CALL", ask=25.0, timestamp=
         "oi": 5000,
         "volume": 200,
         "expiry": "25JUL2026",
+        "lot_size": lot_size,
         "timestamp": timestamp,
     }
 
@@ -134,8 +135,10 @@ class TestMakeTradeDecision(unittest.TestCase):
 
         self.assertTrue(decision.eligible)
         self.assertEqual(decision.reason, "APPROVED")
-        self.assertEqual(decision.allocated_capital, 20_000)
-        self.assertEqual(decision.quantity, 800)  # floor(20000 / 25)
+        self.assertEqual(decision.quantity, 500)  # 1 lot of 500, not floor(20000 / 25) = 800
+        self.assertEqual(decision.allocated_capital, 12_500)  # actual spend: 25 * 500 * 1 lot
+        self.assertEqual(decision.lot_size, 500)
+        self.assertEqual(decision.lots, 1)
         self.assertEqual(decision.option_symbol, "RELIANCE-25JUL2026-2500CE")
         self.assertEqual(decision.trade_date, "2026-07-17")
         # entry is a Friday -> exit window must be the following Monday
@@ -194,7 +197,7 @@ class TestMakeTradeDecision(unittest.TestCase):
         decision = make_trade_decision(_confirmed_option(ask=25_000), config, store)
 
         self.assertFalse(decision.eligible)
-        self.assertIn("0 quantity", decision.reason)
+        self.assertIn("cannot buy even", decision.reason.lower())
         self.assertEqual(decision.quantity, 0)
 
     def test_rejects_when_shared_pool_insufficient(self):
@@ -239,7 +242,7 @@ class TestMakeTradeDecision(unittest.TestCase):
         decision = make_trade_decision(_confirmed_option(ask=25.0), config={}, decision_store=store)
 
         self.assertTrue(decision.eligible)
-        self.assertEqual(decision.allocated_capital, 20_000)  # module default
+        self.assertEqual(decision.allocated_capital, 12_500)  # actual spend under the module default ceiling
 
     def test_accepts_custom_allocator(self):
         class AlwaysRejectAllocator(CapitalAllocator):
@@ -260,6 +263,102 @@ class TestMakeTradeDecision(unittest.TestCase):
 
         params = inspect.signature(make_trade_decision).parameters
         self.assertNotIn("client", params)
+
+
+class TestLotSizeAwareSizing(unittest.TestCase):
+    """Regression coverage for the lot-size sizing bug: quantity used to be
+    floor(allocated_capital / ask), an equities-shaped formula with no
+    concept of an exchange lot -- it produced quantities like 609 for
+    RELIANCE (real lot size 500, verified live 2026-07-19), a number no
+    option order can actually execute at. Quantity must now always be a
+    whole multiple of the confirmed option's real lot size, and a candidate
+    that can't afford even the configured LOTS_PER_TRADE lots is rejected
+    outright, never silently downsized to fewer lots or a raw share count.
+    """
+
+    def test_reproduces_the_reported_reliance_scenario(self):
+        """1310 CE at ask ~32.80, lot size 500: 1 lot costs ~16,400, well
+        under the 20,000 ceiling -- must buy exactly 500, not 609."""
+        store = InMemoryDecisionStore()
+        config = {"MAX_CAPITAL_PER_TRADE": 20_000}
+
+        decision = make_trade_decision(
+            _confirmed_option(ask=32.80, lot_size=500), config, store
+        )
+
+        self.assertTrue(decision.eligible)
+        self.assertEqual(decision.quantity, 500)
+        self.assertEqual(decision.quantity % 500, 0)
+        self.assertAlmostEqual(decision.allocated_capital, 32.80 * 500)
+
+    def test_rejects_outright_when_one_lot_exceeds_the_ceiling(self):
+        """1 lot costs 24,000 against a 20,000 ceiling -- must reject, never
+        buy a fractional or reduced-size lot."""
+        store = InMemoryDecisionStore()
+        config = {"MAX_CAPITAL_PER_TRADE": 20_000}
+
+        decision = make_trade_decision(
+            _confirmed_option(ask=48.0, lot_size=500), config, store  # 48 * 500 = 24,000
+        )
+
+        self.assertFalse(decision.eligible)
+        self.assertEqual(decision.quantity, 0)
+        self.assertIn("cannot buy even", decision.reason.lower())
+
+    def test_rejects_when_lot_size_missing(self):
+        store = InMemoryDecisionStore()
+        config = {"MAX_CAPITAL_PER_TRADE": 20_000}
+        option = _confirmed_option(ask=25.0, lot_size=None)
+
+        decision = make_trade_decision(option, config, store)
+
+        self.assertFalse(decision.eligible)
+        self.assertIn("no valid lot size", decision.reason.lower())
+
+    def test_rejects_when_lot_size_is_zero(self):
+        store = InMemoryDecisionStore()
+        config = {"MAX_CAPITAL_PER_TRADE": 20_000}
+
+        decision = make_trade_decision(_confirmed_option(ask=25.0, lot_size=0), config, store)
+
+        self.assertFalse(decision.eligible)
+        self.assertIn("no valid lot size", decision.reason.lower())
+
+    def test_lots_per_trade_config_scales_quantity_and_spend(self):
+        store = InMemoryDecisionStore()
+        config = {"MAX_CAPITAL_PER_TRADE": 40_000, "LOTS_PER_TRADE": 2}
+
+        decision = make_trade_decision(_confirmed_option(ask=25.0, lot_size=500), config, store)
+
+        self.assertTrue(decision.eligible)
+        self.assertEqual(decision.lots, 2)
+        self.assertEqual(decision.quantity, 1000)  # 2 lots of 500
+        self.assertEqual(decision.allocated_capital, 25.0 * 500 * 2)
+
+    def test_does_not_silently_reduce_lot_count_when_configured_lots_unaffordable(self):
+        """2 lots configured, but only 1 lot's worth of capital is allocated
+        -- the trade must reject outright, never silently downsize to 1 lot."""
+        store = InMemoryDecisionStore()
+        config = {"MAX_CAPITAL_PER_TRADE": 20_000, "LOTS_PER_TRADE": 2}
+
+        # 1 lot = 25 * 500 = 12,500 (affordable); 2 lots = 25,000 (exceeds ceiling)
+        decision = make_trade_decision(_confirmed_option(ask=25.0, lot_size=500), config, store)
+
+        self.assertFalse(decision.eligible)
+        self.assertEqual(decision.quantity, 0)
+
+    def test_allocated_capital_reflects_actual_spend_not_full_ceiling(self):
+        """allocated_capital must record what was actually spent, not the
+        configured MAX_CAPITAL_PER_TRADE ceiling -- otherwise the shared
+        daily pool is debited for capital that was never really committed."""
+        store = InMemoryDecisionStore(total_capital=100_000)
+        config = {"MAX_CAPITAL_PER_TRADE": 20_000}
+
+        decision = make_trade_decision(_confirmed_option(ask=10.0, lot_size=500), config, store)
+
+        self.assertTrue(decision.eligible)
+        self.assertEqual(decision.allocated_capital, 5_000)  # 10 * 500, not the 20,000 ceiling
+        self.assertEqual(store.remaining_capital(decision.trade_date), 95_000)
 
 
 class TestNextTradingDay(unittest.TestCase):

@@ -33,6 +33,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from growwapi import GrowwAPI
 
+from option_confirmation import build_fno_contract_symbol
 from trade_decision import EXIT_WINDOW_END_TIME
 
 # Per-request duration caps enforced by the Groww historical-candle API.
@@ -126,26 +127,6 @@ def _parse_contract_symbol(contract_symbol: str) -> Optional[Tuple[float, str]]:
         return float(strike_str), option_type
     except ValueError:
         return None
-
-
-def build_fno_contract_symbol(underlying: str, expiry: str, strike: float, option_type: str) -> str:
-    """Build the get_contracts-style groww_symbol for a specific contract.
-
-    Args:
-        underlying: NSE F&O underlying symbol (e.g. 'RELIANCE').
-        expiry: expiry date 'YYYY-MM-DD' (the same value get_next_expiry
-            returns, not option_confirmation's separate 'DDMMMYYYY' display
-            string).
-        strike: strike price.
-        option_type: 'CE' or 'PE'.
-
-    Returns:
-        e.g. 'NSE-RELIANCE-28Jul26-1330-CE', matching the exact format
-        get_contracts returns (verified live, 2026-07-19).
-    """
-    expiry_str = datetime.strptime(expiry, "%Y-%m-%d").strftime("%d%b%y")
-    strike_str = str(int(strike)) if float(strike).is_integer() else str(strike)
-    return f"NSE-{underlying}-{expiry_str}-{strike_str}-{option_type}"
 
 
 def get_historical_option_snapshot(
