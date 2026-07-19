@@ -50,7 +50,7 @@ def get_previous_day_high_low(
             groww_symbol=groww_symbol,
             start_time=f'{yesterday_str} 09:00:00',
             end_time=f'{yesterday_str} 16:30:00',
-            candle_interval='1day'
+            candle_interval=GrowwAPI.CANDLE_INTERVAL_DAY
         )
         
         # Parse response
@@ -116,7 +116,7 @@ def get_intraday_rsi_and_wicks(
             groww_symbol=groww_symbol,
             start_time=start_time,
             end_time=current_time,
-            candle_interval='5min'
+            candle_interval=GrowwAPI.CANDLE_INTERVAL_MIN_5
         )
         
         # Parse response

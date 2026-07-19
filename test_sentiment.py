@@ -2,6 +2,7 @@
 
 import unittest
 from unittest.mock import Mock, patch
+from growwapi import GrowwAPI
 from sentiment import get_nifty_sentiment, format_sentiment_message
 
 
@@ -21,9 +22,27 @@ class TestNiftySentiment(unittest.TestCase):
         mock_client = Mock()
         candles = self._create_mock_candles(50000, 50150)  # +0.30% change
         mock_client.get_historical_candles.return_value = {'candles': candles}
-        
+
         sentiment = get_nifty_sentiment(mock_client, bullish_threshold=0.30)
         self.assertEqual(sentiment, "BULLISH")
+
+    def test_requests_correct_symbol_and_interval(self):
+        """Regression guard: Groww rejects 'NSE-NIFTY50' and '5min' outright.
+
+        A mock always returns canned candles regardless of what was asked
+        for, so this must assert on the actual call arguments -- otherwise a
+        wrong symbol/interval string passes every other test here while
+        failing against the live API.
+        """
+        mock_client = Mock()
+        candles = self._create_mock_candles(50000, 50150)
+        mock_client.get_historical_candles.return_value = {'candles': candles}
+
+        get_nifty_sentiment(mock_client)
+
+        _, kwargs = mock_client.get_historical_candles.call_args
+        self.assertEqual(kwargs['groww_symbol'], 'NSE-NIFTY')
+        self.assertEqual(kwargs['candle_interval'], GrowwAPI.CANDLE_INTERVAL_MIN_5)
     
     def test_bearish_sentiment(self):
         """Nifty % change <= -0.30% should return BEARISH."""

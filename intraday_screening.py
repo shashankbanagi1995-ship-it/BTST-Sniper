@@ -46,7 +46,7 @@ def calculate_symbol_pct_change(
             groww_symbol=groww_symbol,
             start_time=start_time,
             end_time=end_time,
-            candle_interval='5min'
+            candle_interval=GrowwAPI.CANDLE_INTERVAL_MIN_5
         )
         
         # Validate response

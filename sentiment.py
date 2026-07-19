@@ -45,14 +45,15 @@ def get_nifty_sentiment(
         start_time = today_open_time.strftime('%Y-%m-%d %H:%M:%S')
         
         # Fetch Nifty50 5-minute candles for today
-        # Note: Nifty50 is index, need proper Groww symbol
+        # Groww lists the index as trading_symbol 'NIFTY' (instrument_type
+        # 'IDX'), not 'NIFTY50' -- verified against the live instrument list.
         response = client.get_historical_candles(
             exchange=GrowwAPI.EXCHANGE_NSE,
             segment=GrowwAPI.SEGMENT_CASH,
-            groww_symbol='NSE-NIFTY50',  # Standard Nifty50 symbol in Groww
+            groww_symbol='NSE-NIFTY',
             start_time=start_time,
             end_time=current_time,
-            candle_interval='5min'
+            candle_interval=GrowwAPI.CANDLE_INTERVAL_MIN_5
         )
         
         # Parse response
