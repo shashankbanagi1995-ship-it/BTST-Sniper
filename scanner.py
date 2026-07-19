@@ -7,6 +7,7 @@ from growwapi import GrowwAPI
 
 # Configuration
 CONFIG = {
+    # Phase 2: Daily Screening (deprecated in Phase 3)
     'SMA_FAST': 20,
     'SMA_SLOW': 50,
     'BREAKOUT_LOOKBACK': 20,
@@ -15,9 +16,19 @@ CONFIG = {
     'MAX_ATR_PERCENT': 0.015,  # 1.5%
     'MIN_TURNOVER': 50_000_000,  # 50M INR
     'VOLUME_LOOKBACK_DAYS': 20,  # Lookback for average volume calculation
+    
+    # Phase 3: Spot Qualification Engine (BTST Sniper)
+    'NIFTY_BULLISH_THRESHOLD': 0.30,      # Nifty >= +0.30% → BULLISH
+    'NIFTY_BEARISH_THRESHOLD': -0.30,     # Nifty <= -0.30% → BEARISH
+    'RSI_PERIOD': 14,                     # RSI calculation period (standard)
+    'RSI_CALL_MIN': 50,                   # CALL entry: RSI >= 50 (overbought)
+    'RSI_CALL_MAX': 75,                   # CALL entry: RSI <= 75
+    'RSI_PUT_MIN': 25,                    # PUT entry: RSI >= 25
+    'RSI_PUT_MAX': 45,                    # PUT entry: RSI <= 45 (oversold)
+    'MAX_WICK_PERCENT': 30,               # Reject candles with wicks > 30%
 }
 
-LOOKBACK_DAYS = 100
+LOOKBACK_DAYS = 1  # Phase 3: Only today's data for intraday screening
 DEBUG = False
 
 
