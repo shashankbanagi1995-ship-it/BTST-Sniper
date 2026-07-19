@@ -1,4 +1,5 @@
-"""BTST Sniper entry point - Phase 3 (Spot Qualification) + Phase 4 (Option Confirmation)."""
+"""BTST Sniper entry point - Phase 3 (Spot Qualification) + Phase 4 (Option
+Confirmation) + Phase 5 (Trade Decision Engine)."""
 
 from datetime import datetime
 
@@ -9,6 +10,7 @@ from sentiment import get_nifty_sentiment, format_sentiment_message
 from intraday_screening import get_top_gainers_losers, format_gainers_losers_output
 from spot_validation import validate_spot_chart, format_spot_validation_result
 from option_confirmation import confirm_option_trade, format_confirmed_option
+from trade_decision import InMemoryDecisionStore, format_trade_decision, make_trade_decision
 
 
 def _confirm_candidate(client, candidate: dict, trade_type: str, config: dict) -> list:
@@ -45,7 +47,8 @@ def _confirm_candidate(client, candidate: dict, trade_type: str, config: dict) -
 
 def main() -> int:
     """
-    Phase 3 (Spot Qualification) + Phase 4 (Option Confirmation)
+    Phase 3 (Spot Qualification) + Phase 4 (Option Confirmation) + Phase 5
+    (Trade Decision Engine)
 
     Workflow:
     1. 2:55 PM: Determine market sentiment (Nifty % change)
@@ -54,7 +57,12 @@ def main() -> int:
     4. 3:20 PM: Validate spot chart for qualified candidates
     5. 3:20 PM: Confirm option trade (chain, strike, spread/OI/volume, Hull
        Suite + SuperTrend alignment) for each spot-qualified candidate
-    6. Output: Confirmed option trades, if any
+    6. Apply final trade eligibility: duplicate-trade prevention and
+       capital allocation, producing a standardized TradeDecision (with its
+       mandatory next-day 09:15-09:20 time-based exit window) for every
+       confirmed option
+    7. Output: Approved trade decisions, if any -- ready for a future
+       Execution Engine (not yet implemented; no orders are placed here)
     """
     try:
         # Phase 3.1: Connect to Groww
@@ -206,6 +214,28 @@ def main() -> int:
         print("=" * 60)
         for option in confirmed_trades:
             print(format_confirmed_option(option))
+
+        # Phase 5: Trade Decision Engine
+        print("=" * 60)
+        print("STEP 5: TRADE DECISION ENGINE (Phase 5)")
+        print("=" * 60)
+        print()
+
+        decision_store = InMemoryDecisionStore(total_capital=CONFIG.get('TOTAL_CAPITAL'))
+        trade_decisions = []
+
+        for option in confirmed_trades:
+            decision = make_trade_decision(option, CONFIG, decision_store)
+            trade_decisions.append(decision)
+            print(format_trade_decision(decision))
+
+        approved = [d for d in trade_decisions if d.eligible]
+
+        print()
+        print("=" * 60)
+        print(f"APPROVED TRADE DECISIONS: {len(approved)}")
+        print("=" * 60)
+        print("(No orders placed -- awaiting a future Execution Engine)")
 
         return 0
     

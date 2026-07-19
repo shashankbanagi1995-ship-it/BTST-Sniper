@@ -37,9 +37,10 @@ The system is a **decision-support tool**, not an autonomous trading system. It 
 | FR-10 | Confirm directional alignment using Hull Suite and SuperTrend on the underlying's intraday price before finalizing an option confirmation | **Implemented, not wired into the live run** |
 | FR-11 | Output a final confirmed-trade record (symbol, option, strike, spread, OI, volume, indicator levels, timestamp) | **Implemented as a function (`option_confirmation.format_confirmed_option`), not reachable from the live run** |
 | FR-12 | Order placement / execution | **Not implemented** |
-| FR-13 | Position sizing | **Not implemented** |
-| FR-14 | Stop-loss / target / exit management | **Not implemented** |
+| FR-13 | Capital allocation / position sizing (fixed amount per trade, optional shared daily pool) | **Implemented** (`trade_decision.py`, Phase 5) — see §8 |
+| FR-14 | Exit rule: mandatory time-based exit 09:15–09:18 (max 09:20) next trading day, unconditional on P&L, no price-based SL/target | **Implemented as a computed deadline** (`trade_decision.py`, Phase 5) — see §7. Actual exit *execution* at that time is not implemented (Phase 7) |
 | FR-15 | Persistence of scan history / confirmed trades for audit or backtest | **Not implemented** |
+| FR-16 | Trade Decision Engine: accept spot-qualified + option-confirmed candidates, apply final eligibility (duplicate-trade prevention + capital allocation), produce a standardized `TradeDecision` | **Implemented, not wired into `main.py`** (`trade_decision.py`, Phase 5) |
 
 ## 4. Non-Functional Requirements
 
@@ -118,11 +119,31 @@ The system determines **eligibility to enter**, not the entry order itself. No c
 
 ## 7. Exit Logic
 
-**Not implemented in this codebase, and not specified anywhere in the current code or comments.** No stop-loss, target, trailing-stop, time-based exit, or reversal-exit rule exists in any module. This is a genuine gap, not an oversight this document should paper over: any exit rule must be defined and approved before it is implemented, matching §11 below.
+**Approved and implemented (2026-07-19, Phase 5 — Trade Decision Engine).** This is the strategy's Step 5 ("The Exit Plan"), provided directly by the product owner:
+
+> The most critical part of this strategy is that it is **time-based, not price-based**. You must exit the position between **9:15 AM and 9:18 AM** (maximum **9:20 AM**) the following morning. Regardless of whether the stock opens in a profit or a loss, you must exit within this window. Do not hold in the "hope" that a loss will turn into a profit — the goal is to capture the overnight momentum only.
+
+Consequences of this rule, made explicit so no one is tempted to add one later without approval:
+
+- **There is no price-based stop-loss and no price-based target in this strategy.** Do not add either without going through §11 — a price-based SL/target would directly contradict this rule, not merely supplement it.
+- **The exit is unconditional on P&L.** A position showing a loss at 9:15 AM the next day is exited anyway, exactly like one showing a profit. No discretion, no "wait and see."
+- **The window is 09:15–09:18, hard deadline 09:20**, on the next *trading* day after entry.
+
+**Implementation:** every eligible `TradeDecision` (`trade_decision.py`) carries `exit_window_start` (09:15), `exit_window_end` (09:18), and `exit_deadline` (09:20) for the next trading day after `trade_date`. "Next trading day" is computed as the next Monday–Friday date — weekends are skipped, but **NSE trading holidays are not accounted for**, since no exchange holiday calendar exists anywhere in this codebase (see §10). A trade entered the day before a market holiday will compute an exit window on a day the market is actually closed; this is a known, documented limitation, not a silent bug, pending a holiday calendar.
+
+**This component computes the deadline — it does not place the exit order.** Actually executing the exit at the computed time belongs to the future Execution Engine (Phase 7, see [ROADMAP.md](ROADMAP.md)); scheduling/triggering at the right wall-clock time is likewise not implemented here.
 
 ## 8. Risk Management
 
-**Not implemented.** No position-sizing formula, capital-allocation rule, max-loss-per-trade rule, or portfolio-level exposure rule exists in the code. If/when this is designed, it should be specified here first, then implemented — not the reverse.
+**Capital allocation: approved and implemented (2026-07-19, Phase 5 — Trade Decision Engine).** Stop-loss/target/max-loss-per-trade and portfolio-level exposure rules remain **not implemented and not specified** — the note below still applies to those.
+
+**Approved capital allocation rule:**
+- **Fixed amount per trade:** every eligible candidate is sized to a configurable maximum premium value, `CONFIG['MAX_CAPITAL_PER_TRADE']` (approved default: **₹20,000**). The trade's quantity is the largest whole number of units of the confirmed option's ask price that fits within that amount (`quantity = floor(allocated_capital / ask)`). A candidate whose premium alone exceeds the allocated amount (quantity would be 0) is rejected, not partially filled.
+- **Optional shared daily pool:** `CONFIG['TOTAL_CAPITAL']` (default `None` = unlimited) caps total capital committed across all decisions for a single trading day. When set, and the remaining pool for that day is less than `MAX_CAPITAL_PER_TRADE`, the candidate is **rejected outright** (no partial-size fallback) with a stated reason; other candidates in the same run are still evaluated independently — no candidate's rejection stops the scan for the rest. When unset, only the per-trade cap applies and the pool never triggers a rejection.
+- **Duplicate-trade prevention:** the same `(symbol, trade_type, trading day)` cannot be approved twice. This is an operational safeguard, not a new entry/exit/indicator rule — it does not change *which* candidates qualify, only prevents re-approving one that already has an approved decision for that day.
+- Lot-size-aware, exchange-accurate order sizing is explicitly **out of scope** here (that belongs to a future execution/broker-integration layer, not the Trade Decision Engine) — this rule sizes *capital allocation*, not an executable broker order.
+
+Position-level stop-loss, profit target, trailing-stop, and portfolio-level exposure limits remain **not implemented, not specified**. If/when those are designed, they must be specified here first, then implemented — not the reverse.
 
 ## 9. Option Confirmation
 

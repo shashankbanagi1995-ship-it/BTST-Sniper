@@ -35,6 +35,10 @@ CONFIG = {
     'NEAR_ITM_DISTANCE_PCT': 2.0,         # Max distance from spot for near-ITM (%)
     'MIN_OPEN_INTEREST': 100,             # Minimum OI for option
     'MIN_VOLUME_LOTS': 50,                # Minimum volume in lots
+
+    # Phase 5: Trade Decision Engine (Capital Allocation) - approved 2026-07-19
+    'MAX_CAPITAL_PER_TRADE': 20_000,      # Fixed max option-premium value per trade (INR)
+    'TOTAL_CAPITAL': None,                # Optional shared daily pool; None = unlimited
 }
 
 LOOKBACK_DAYS = 1  # Phase 3: Only today's data for intraday screening
